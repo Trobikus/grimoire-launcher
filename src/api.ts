@@ -1,0 +1,62 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+import type {
+  Game,
+  GameInput,
+  GamePatch,
+  InstallFinished,
+  InstallProgress,
+  ReleaseInfo,
+  RunningSession,
+} from './types';
+
+const IMAGE_FILTER = [{ name: 'Bild', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }];
+
+async function pickFile(filter: { name: string; extensions: string[] }): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: false, filters: [filter] });
+  return typeof selected === 'string' && selected.length > 0 ? selected : null;
+}
+
+export const api = {
+  listGames: () => invoke<Game[]>('list_games'),
+  getTracking: () => invoke<RunningSession | null>('get_tracking'),
+  addGame: (input: GameInput) => invoke<Game>('add_game', { input }),
+  updateGame: (id: string, patch: GamePatch) => invoke<Game>('update_game', { id, patch }),
+  removeGame: (id: string) => invoke<void>('remove_game', { id }),
+  launchGame: (id: string) => invoke<RunningSession>('launch_game', { id }),
+  openGameFolder: (id: string) => invoke<void>('open_game_folder', { id }),
+  /** Kopiert ein Bild in die Bibliothek und liefert den dortigen Pfad. */
+  importCover: (path: string) => invoke<string>('import_cover', { path }),
+  /** Lädt ein Deckbild von einer URL herunter und liefert den lokalen Pfad in covers/. */
+  importCoverFromUrl: (url: string) => invoke<string>('import_cover_from_url', { url }),
+  /** Ruft den Store-Katalog (eingebaut + remote ergänzt) ab. */
+  getCatalog: () => invoke<import('./types').CatalogEntry[]>('get_catalog'),
+
+  pickExecutable: () => pickFile({ name: 'Programm', extensions: ['exe'] }),
+  pickImage: () => pickFile(IMAGE_FILTER[0]),
+
+  // ------------------------------------------------------------- GitHub-Releases
+
+  /** Neuestes Release eines Repos samt OS-passendem Asset (mit Cache). */
+  fetchLatestRelease: (owner: string, name: string, assetPattern?: string | null) =>
+    invoke<ReleaseInfo>('fetch_latest_release', { owner, name, assetPattern: assetPattern ?? null }),
+  /** Startet Download + Installation; Fortschritt/Ergebnis per Events. */
+  installGame: (id: string) => invoke<void>('install_game', { id }),
+
+  onInstallProgress: (callback: (progress: InstallProgress) => void): Promise<UnlistenFn> =>
+    listen<InstallProgress>('install:progress', (event) => callback(event.payload)),
+  onInstallFinished: (callback: (result: InstallFinished) => void): Promise<UnlistenFn> =>
+    listen<InstallFinished>('install:finished', (event) => callback(event.payload)),
+
+  onLibraryChanged: (callback: () => void): Promise<UnlistenFn> =>
+    listen('library:changed', () => callback()),
+  onTrackingChanged: (callback: (session: RunningSession | null) => void): Promise<UnlistenFn> =>
+    listen<RunningSession | null>('tracking:changed', (event) => callback(event.payload)),
+};
+
+export function errorMessage(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
