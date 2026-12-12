@@ -41,21 +41,27 @@ SHA-256 checksums, and publishes the assets as a GitHub Release in
 The workflow deliberately does not publish a release if a build, test,
 version check, or required asset validation fails.
 
-## 3. Required GitHub secret
+## 3. Required GitHub Actions secrets
 
-The private source repository needs one Actions repository secret:
+The private source repository uses these exact repository-secret names:
 
-- Name: `RELEASES_REPO_TOKEN`
-- Purpose: publish a release to `Trobikus/grimoire-launcher-releases`
-- Scope: fine-grained token restricted to that repository, with
-  **Contents: Read and write** permission.
+| Secret name | Purpose | Current integration status |
+| --- | --- | --- |
+| `RELEASES_TOKEN` | Authorizes publishing releases to `Trobikus/grimoire-launcher-releases` | Read by `.github/workflows/release.yml` |
+| `TAURI_SIGNING_PRIVATE_KEY` | Private key for signing Tauri updater artifacts | Reserved for the Tauri updater integration; not consumed by the current workflow |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password protecting the Tauri updater private key | Reserved for the Tauri updater integration; not consumed by the current workflow |
 
-Create the token in GitHub and add it directly under:
+Create each secret directly in GitHub under:
 
-`Trobikus/grimoire-launcher` → Settings → Secrets and variables → Actions.
+`Trobikus/grimoire-launcher` → Settings → Secrets and variables → Actions → Repository secrets.
 
-Never commit the token, place it in a workflow file, or send it in chat.
-The release workflow cannot publish until this secret exists.
+For `RELEASES_TOKEN`, create a fine-grained personal access token restricted to
+`Trobikus/grimoire-launcher-releases`, with **Contents: Read and write** permission.
+
+The two `TAURI_SIGNING_*` secrets only become active after the Tauri updater
+plugin, updater configuration and signing step have been implemented. Adding
+them now does not enable self-updating. Never commit secrets, place their
+values in workflow files, or send them in chat.
 
 ## 4. Public release repository
 
