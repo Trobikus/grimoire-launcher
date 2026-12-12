@@ -1,23 +1,6 @@
-name: Release
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-on:
-  push:
-    tags:
-      - "v*.*.*"
-
-permissions:
-  contents: read
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
-jobs:
-  publish:
-    name: Build and publish Windows release
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
       - name: Validate release tag and project version
         shell: pwsh
         run: |
@@ -34,9 +17,6 @@ jobs:
           if ($package.version -ne $config.version) {
             throw "package.json and tauri.conf.json versions do not match"
           }
-
-      - name: Checkout source
-        uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
