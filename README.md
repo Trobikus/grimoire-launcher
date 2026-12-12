@@ -29,6 +29,34 @@ npm run tauri build
 Erzeugt das Installationsprogramm unter `src-tauri/target/release/bundle/`
 (NSIS-Setup und MSI für Windows).
 
+## Releases und Selbstupdate
+
+Neue Launcher-Versionen werden per Git-Tag veröffentlicht:
+
+1. Version in `package.json`, `src-tauri/Cargo.toml` und `src-tauri/tauri.conf.json` anheben (alle drei gleich).
+2. Commit, dann `git tag v0.2.0 && git push origin v0.2.0`.
+3. Der Workflow `Release` baut auf Windows NSIS- und MSI-Installer, signiert die Update-Pakete und
+   veröffentlicht alles samt `latest.json` im öffentlichen Repo
+   [`Trobikus/grimoire-launcher-releases`](https://github.com/Trobikus/grimoire-launcher-releases/releases).
+
+Der Launcher prüft beim Start und alle 6 Stunden `releases/latest/download/latest.json` in diesem Repo.
+Gibt es eine neuere Version, erscheint oben ein Hinweis; „Jetzt aktualisieren“ lädt das signierte Update,
+installiert es und startet den Launcher neu. Ohne gültige Signatur wird kein Update installiert.
+
+### Einmalige Einrichtung
+
+1. Öffentliches Repo `Trobikus/grimoire-launcher-releases` mit einer README anlegen (der Branch `main` muss existieren).
+2. Signierschlüssel erzeugen und **sicher aufbewahren** (geht er verloren, können bestehende Installationen keine Updates mehr annehmen):
+   ```bash
+   npx tauri signer generate -w ~/.tauri/grimoire-launcher.key
+   ```
+   Den ausgegebenen öffentlichen Schlüssel (Inhalt von `grimoire-launcher.key.pub`) in
+   `src-tauri/tauri.conf.json` unter `plugins.updater.pubkey` eintragen.
+3. Im privaten Repo unter *Settings → Secrets and variables → Actions* anlegen:
+   - `TAURI_SIGNING_PRIVATE_KEY`: Inhalt von `grimoire-launcher.key`
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: das gewählte Passwort
+   - `RELEASES_TOKEN`: ein feingranulares GitHub-Token nur für `grimoire-launcher-releases` mit *Contents: Read and write*
+
 ## Prüfungen
 
 ```bash

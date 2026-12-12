@@ -1,0 +1,73 @@
+name: Release
+
+# Ein Git-Tag wie `v0.2.0` baut den Launcher für Windows, signiert die Update-Pakete
+# und veröffentlicht Installer + latest.json im öffentlichen Repo
+# Trobikus/grimoire-launcher-releases. Der Quellcode bleibt privat.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  RELEASES_OWNER: Trobikus
+  RELEASES_REPO: grimoire-launcher-releases
+
+jobs:
+  windows:
+    name: Windows-Installer bauen und veröffentlichen
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version des Tags mit tauri.conf.json abgleichen
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          cargo=$(grep -m1 '^version' src-tauri/Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          echo "Tag: $tag · tauri.conf.json: $conf · package.json: $pkg · Cargo.toml: $cargo"
+          if [ "$tag" != "$conf" ] || [ "$tag" != "$pkg" ] || [ "$tag" != "$cargo" ]; then
+            echo "::error::Die Version im Tag passt nicht zu den Projektdateien. Bitte alle drei Versionen anheben."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          # Feingranulares Token mit "Contents: Read and write" nur für das Release-Repo.
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          # Signierschlüssel für Updates (npx tauri signer generate).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          owner: ${{ env.RELEASES_OWNER }}
+          repo: ${{ env.RELEASES_REPO }}
+          releaseCommitish: main
+          tagName: v__VERSION__
+          releaseName: 'Grimoire Launcher v__VERSION__'
+          releaseBody: |
+            Grimoire Launcher v__VERSION__
+
+            Neu installieren: die Datei `*-setup.exe` herunterladen und ausführen.
+            Bestehende Installationen aktualisieren sich automatisch.
+          releaseDraft: false
+          prerelease: false
+          updaterJsonPreferNsis: true
+          # Update-Pakete nur im CI erzeugen, damit lokale Builds ohne Schlüssel funktionieren.
+          args: --config {"bundle":{"createUpdaterArtifacts":true}}
