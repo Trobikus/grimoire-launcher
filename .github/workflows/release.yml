@@ -10,12 +10,18 @@
           }
           $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
           $package = Get-Content "package.json" -Raw | ConvertFrom-Json
+          $cargo = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargoVersionMatch = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $cargoVersionMatch.Success) {
+            throw "Could not read the Cargo package version"
+          }
+          $cargoVersion = $cargoVersionMatch.Groups[1].Value
           $expected = "v$($config.version)"
           if ($tag -ne $expected) {
             throw "Tag $tag does not match tauri.conf.json version $expected"
           }
-          if ($package.version -ne $config.version) {
-            throw "package.json and tauri.conf.json versions do not match"
+          if ($package.version -ne $config.version -or $cargoVersion -ne $config.version) {
+            throw "package.json, Cargo.toml and tauri.conf.json versions must match"
           }
 
       - name: Setup Node.js
