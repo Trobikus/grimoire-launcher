@@ -92,7 +92,7 @@
         uses: softprops/action-gh-release@v2
         with:
           repository: Trobikus/grimoire-launcher-releases
-          token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          token: ${{ secrets.RELEASES_TOKEN }}
           tag_name: ${{ github.ref_name }}
           name: Grimoire Launcher ${{ github.ref_name }}
           target_commitish: main
