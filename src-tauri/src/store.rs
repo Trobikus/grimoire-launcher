@@ -89,9 +89,7 @@ impl Store {
         }
         let repo = input.repo.map(|r| r.trimmed()).filter(|r| !r.owner.is_empty() || !r.name.is_empty());
         if let Some(repo) = &repo {
-            if let Err(err) = repo.validate() {
-                return Err(err);
-            }
+            repo.validate()?;
         }
         // Ein Repo-Spiel wird erst durch die Installation auf die Platte gebracht –
         // daher ist statt der Programmdatei die Repo-Verknüpfung Pflichtfeld.
@@ -244,11 +242,10 @@ impl Store {
     /// Löscht das Installationsverzeichnis eines Spiels (beim Entfernen aus der Bibliothek).
     pub fn delete_install_dir(&self, game_id: &str) {
         let dir = self.install_dir(game_id);
-        if dir.is_dir() {
-            if let Err(err) = fs::remove_dir_all(&dir) {
+        if dir.is_dir()
+            && let Err(err) = fs::remove_dir_all(&dir) {
                 eprintln!("[store] Installationsordner konnte nicht gelöscht werden: {err}");
             }
-        }
     }
 
     // ------------------------------------------------------------ Deckbilder
@@ -353,11 +350,10 @@ impl Store {
         if still_used {
             return;
         }
-        if let Err(err) = fs::remove_file(&resolved) {
-            if err.kind() != io::ErrorKind::NotFound {
+        if let Err(err) = fs::remove_file(&resolved)
+            && err.kind() != io::ErrorKind::NotFound {
                 eprintln!("[store] Deckbild konnte nicht gelöscht werden: {err}");
             }
-        }
     }
 }
 
