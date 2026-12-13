@@ -1,3 +1,4 @@
+import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
 import type { CatalogEntry, Game, InstallProgress } from '../types';
 import { api, errorMessage } from '../api';
@@ -125,7 +126,7 @@ export function Store({
             const isInstalled = Boolean(game && game.install);
             const rel = releaseStatus[key];
             const latestTag = rel?.tag ?? (game ? latestTags[game.id] : null);
-            const updateAvailable = Boolean(isInstalled && game?.install && latestTag && latestTag !== game.install.tag);
+            const updateAvailable = Boolean(isInstalled && game?.install && isNewerVersion(latestTag, game.install.tag));
             const noRelease = Boolean(rel?.noRelease);
             const isPending = Boolean(actionPending[key]);
 

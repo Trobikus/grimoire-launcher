@@ -114,11 +114,12 @@ function App() {
   // Dezente Hintergrund-Prüfung beim Start: Für jedes Repo-Spiel die neueste
   // Version holen (Backend cachet 10 Minuten). Fehler bleiben still.
   useEffect(() => {
-    const repoGames = gamesRef.current.filter((g) => g.repo);
-    if (repoGames.length === 0) return;
+    if (!loaded) return;
     let disposed = false;
     const run = async () => {
-      for (const game of repoGames) {
+      // Immer die aktuelle Bibliothek nehmen, damit neu hinzugefügte Spiele mitgeprüft werden.
+      for (const game of gamesRef.current.filter((g) => g.repo)) {
+        if (disposed) return;
         if (!game.repo) continue;
         try {
           const info = await api.fetchLatestRelease(game.repo.owner, game.repo.name, game.repo.assetPattern);
@@ -129,8 +130,11 @@ function App() {
       }
     };
     void run();
+    // Danach alle 30 Minuten erneut, damit neue Spiel-Versionen auch bei offenem Launcher auffallen.
+    const timer = window.setInterval(() => void run(), 30 * 60 * 1000);
     return () => {
       disposed = true;
+      window.clearInterval(timer);
     };
   }, [loaded]);
 
