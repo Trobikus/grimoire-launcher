@@ -48,8 +48,8 @@ The private source repository uses these exact repository-secret names:
 | Secret name | Purpose | Current integration status |
 | --- | --- | --- |
 | `RELEASES_TOKEN` | Authorizes publishing releases to `Trobikus/grimoire-launcher-releases` | Read by `.github/workflows/release.yml` |
-| `TAURI_SIGNING_PRIVATE_KEY` | Private key for signing Tauri updater artifacts | Reserved for the Tauri updater integration; not consumed by the current workflow |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password protecting the Tauri updater private key | Reserved for the Tauri updater integration; not consumed by the current workflow |
+| `TAURI_SIGNING_PRIVATE_KEY` | Private key for signing Tauri updater artifacts | Read by the release build to sign updater artifacts |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password protecting the Tauri updater private key | Read by the release build to sign updater artifacts |
 
 Create each secret directly in GitHub under:
 
@@ -58,10 +58,11 @@ Create each secret directly in GitHub under:
 For `RELEASES_TOKEN`, create a fine-grained personal access token restricted to
 `Trobikus/grimoire-launcher-releases`, with **Contents: Read and write** permission.
 
-The two `TAURI_SIGNING_*` secrets only become active after the Tauri updater
-plugin, updater configuration and signing step have been implemented. Adding
-them now does not enable self-updating. Never commit secrets, place their
-values in workflow files, or send them in chat.
+The two `TAURI_SIGNING_*` secrets sign the updater artifacts. The matching
+public key is stored in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+If the private key is lost, installed launchers can no longer accept updates,
+so keep a secure backup. Never commit secrets, place their values in workflow
+files, or send them in chat.
 
 ## 4. Public release repository
 
@@ -70,17 +71,18 @@ attached to GitHub Releases rather than committed to the Git history.
 The repository's `main` branch remains small and contains distribution
 documentation.
 
-The launcher currently consumes game releases from GitHub, but it does not
-yet contain the Tauri self-updater plugin. Therefore this pipeline publishes
-installers and integrity metadata; it does **not** claim that the launcher
-can update itself automatically. Self-update support is a separate
-implementation and verification step.
+Every release also contains `latest.json` and the updater signatures (`*.sig`).
+The launcher checks
+`https://github.com/Trobikus/grimoire-launcher-releases/releases/latest/download/latest.json`
+on start and every 6 hours, offers the update in a banner and installs it only
+if the signature matches the embedded public key. Updates are blocked while a
+game is running or being installed.
 
 ## 5. Signing and trust
 
 SHA-256 checksums are generated for every published installer. They detect
 accidental corruption but are not a cryptographic publisher signature.
 
-No Windows Authenticode certificate or Tauri updater signing key is assumed
-or embedded by this pipeline. Add those only as a separate, explicitly
+Updater artifacts are signed with the Tauri updater key. No Windows
+Authenticode certificate is used yet. Add those only as a separate, explicitly
 configured security step. Never store private signing keys in the repository.

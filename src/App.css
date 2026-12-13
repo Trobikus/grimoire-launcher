@@ -100,6 +100,56 @@ button {
   letter-spacing: 0.01em;
 }
 
+.brand__version {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* Selbstupdate des Launchers */
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 32px;
+  border-bottom: 1px solid rgba(139, 92, 246, 0.45);
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.18), rgba(192, 132, 252, 0.08));
+  font-size: 14px;
+}
+
+.update-banner__text {
+  flex: 1 1 320px;
+}
+
+.update-banner__notes {
+  color: var(--muted);
+}
+
+.update-banner__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.update-banner__actions .btn {
+  padding: 6px 12px;
+}
+
+.update-banner__bar {
+  flex: 1 1 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.update-banner__bar > div {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.2s ease;
+}
+
 .app__status {
   color: var(--muted);
   font-size: 14px;
