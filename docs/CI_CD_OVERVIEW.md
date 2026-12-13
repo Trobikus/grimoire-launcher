@@ -25,7 +25,7 @@ platforms are advertised as supported release targets.
 
 - Workflow permissions default to read-only.
 - Cross-repository publication uses the `RELEASES_TOKEN` repository secret.
-- Tauri updater signing secrets use the exact names `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; they remain unused until updater support is implemented.
+- Tauri updater signing secrets use the exact names `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the release build signs updater artifacts with them and publishes `latest.json`.
 - No credentials are stored in source control.
 - Release tags must exactly match the application version.
 - Installer checksums and a machine-readable release manifest accompany
@@ -34,7 +34,6 @@ platforms are advertised as supported release targets.
 
 ## Not yet implemented
 
-- Tauri self-update plugin, update endpoint and updater signature verification.
 - Windows Authenticode signing.
 - macOS and Linux release builds.
 - Automated end-to-end installation and upgrade tests.

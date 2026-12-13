@@ -51,8 +51,13 @@
           cargo test --locked --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Rust tests failed" }
 
-      - name: Build signed-independent Windows installers
-        run: npm run tauri -- build --bundles nsis,msi
+      - name: Build Windows installers and signed updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # Updater-Artefakte (tauri.release.conf.json) nur im Release-Build, damit lokale Builds ohne Schlüssel funktionieren.
+        shell: pwsh
+        run: npm run tauri -- build --bundles nsis,msi --config "$env:GITHUB_WORKSPACE/src-tauri/tauri.release.conf.json"
 
       - name: Prepare release assets and checksums
         shell: pwsh
@@ -70,6 +75,29 @@
           $assets | ForEach-Object {
             Copy-Item $_.FullName "release-assets/$($_.Name)"
           }
+          # Update-Signaturen mitveröffentlichen und latest.json für den Launcher-Updater erzeugen.
+          $sigs = Get-ChildItem -Path $bundle -Recurse -File -Filter "*.sig"
+          $sigs | ForEach-Object { Copy-Item $_.FullName "release-assets/$($_.Name)" }
+          $setup = $assets | Where-Object { $_.Extension -eq ".exe" } | Select-Object -First 1
+          $setupSig = "$($setup.FullName).sig"
+          if (-not (Test-Path $setupSig)) {
+            throw "Updater signature for $($setup.Name) was not produced (TAURI_SIGNING_PRIVATE_KEY missing?)"
+          }
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $baseUrl = "https://github.com/Trobikus/grimoire-launcher-releases/releases/download/${{ github.ref_name }}"
+          $latest = [ordered]@{
+            version = $version
+            notes = "Grimoire Launcher ${{ github.ref_name }}"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = (Get-Content $setupSig -Raw).Trim()
+                url = "$baseUrl/$([uri]::EscapeDataString($setup.Name))"
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 5 | Set-Content "release-assets/latest.json" -Encoding utf8
+
           $manifest = [ordered]@{
             product = "Grimoire Launcher"
             version = "${{ github.ref_name }}"

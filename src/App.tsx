@@ -7,6 +7,7 @@ import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { Store } from './components/Store';
+import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
 type Tab = 'library' | 'store';
@@ -24,6 +25,7 @@ function App() {
   const [installingIds, setInstallingIds] = useState<Set<string>>(new Set());
   /** gameId -> neueste bekannte Version (für die Update-Badges auf den Karten). */
   const [latestTags, setLatestTags] = useState<Record<string, string>>({});
+  const appVersion = useAppVersion();
   const gamesRef = useRef<Game[]>([]);
   gamesRef.current = games;
 
@@ -235,7 +237,9 @@ function App() {
           <div className="brand__mark">G</div>
           <div className="brand__text">
             <div className="brand__studio">Grimoire Interactive</div>
-            <div className="brand__name">Launcher</div>
+            <div className="brand__name">
+              Launcher{appVersion ? <span className="brand__version">v{appVersion}</span> : null}
+            </div>
           </div>
         </div>
 
@@ -275,6 +279,8 @@ function App() {
           ) : null}
         </div>
       </header>
+
+      <UpdateBanner blocked={Boolean(tracking) || installingIds.size > 0} />
 
       {error && (
         <div className="alert alert--toast" role="alert">
