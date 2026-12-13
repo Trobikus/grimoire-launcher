@@ -1,3 +1,4 @@
+import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
 import type { Game, InstallProgress, ReleaseInfo, RunningSession } from '../types';
 import { api, errorMessage } from '../api';
@@ -60,7 +61,7 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
     setCheck({ status: 'checking' });
     try {
       const info = await api.fetchLatestRelease(repo.owner, repo.name, repo.assetPattern);
-      if (installed && info.tag === installed.tag) {
+      if (installed && !isNewerVersion(info.tag, installed.tag)) {
         setCheck({ status: 'uptodate', info });
       } else {
         setCheck({ status: 'update', info });

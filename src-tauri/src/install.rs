@@ -84,22 +84,24 @@ fn run_install(app: &AppHandle, state: &crate::commands::SharedState, game_id: &
     // Die Asset-Auswahl passiert in github.rs; schlägt sie fehl, kommt eine klare Fehlermeldung zurück.
     let (release, asset) = github::latest_with_asset(&repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
 
-    // Installationsverzeichnis vorbereiten (alte Installation wird ersetzt).
-    let install_dir = {
+    // Erst vollständig herunterladen und prüfen – die alte Installation bleibt dabei
+    // unangetastet, damit ein abgebrochenes oder beschädigtes Update nichts kaputt macht.
+    let (download_dir, install_dir) = {
         let st = crate::commands::lock(state);
-        let dir = st.store.install_dir(game_id);
-        if dir.exists()
-            && let Err(err) = fs::remove_dir_all(&dir)
-        {
-            eprintln!("[install] Alter Installationsordner konnte nicht gelöscht werden: {err}");
-        }
-        fs::create_dir_all(&dir).map_err(|e| format!("Installationsordner konnte nicht angelegt werden: {e}"))?;
-        dir
+        (download_dir(&st.store.games_dir, game_id), st.store.install_dir(game_id))
     };
+    let downloaded = download(app, game_id, &asset, &download_dir)?;
 
-    // Herunterladen.
+    // Installationsverzeichnis vorbereiten (alte Installation wird ersetzt).
+    if install_dir.exists()
+        && let Err(err) = fs::remove_dir_all(&install_dir)
+    {
+        eprintln!("[install] Alter Installationsordner konnte nicht gelöscht werden: {err}");
+    }
+    fs::create_dir_all(&install_dir).map_err(|e| format!("Installationsordner konnte nicht angelegt werden: {e}"))?;
     let archive_path = install_dir.join(&asset.name);
-    download(app, game_id, &asset.url, &archive_path, asset.size)?;
+    move_file(&downloaded, &archive_path)?;
+    let _ = fs::remove_dir_all(&download_dir);
 
     // Entpacken bzw. ableiten und ausführbare Datei finden.
     let exe_path = extract_and_locate(&archive_path, &install_dir)?;
@@ -127,45 +129,155 @@ fn run_install(app: &AppHandle, state: &crate::commands::SharedState, game_id: &
     Ok(release.tag)
 }
 
-/// Streamt das Asset mit Fortschritts-Events auf die Platte.
-fn download(app: &AppHandle, game_id: &str, url: &str, target: &Path, total: u64) -> Result<(), String> {
+/// Zwischenablage für Downloads: `<daten>/downloads/<spiel-id>/` neben `games/`.
+fn download_dir(games_dir: &Path, game_id: &str) -> PathBuf {
+    games_dir.parent().unwrap_or(games_dir).join("downloads").join(game_id)
+}
+
+/// Welche Datei ein angefangener Download (`.part`) enthält – nur dann wird fortgesetzt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+struct PartialMeta {
+    url: String,
+    size: u64,
+    sha256: Option<String>,
+}
+
+impl PartialMeta {
+    fn of(asset: &github::AssetInfo) -> Self {
+        Self { url: asset.url.clone(), size: asset.size, sha256: asset.sha256.clone() }
+    }
+}
+
+/// Lädt das Asset nach `dir` (mit Fortsetzen eines abgebrochenen Downloads per HTTP-Range),
+/// prüft Größe und SHA-256 und liefert den Pfad der fertigen Datei.
+fn download(app: &AppHandle, game_id: &str, asset: &github::AssetInfo, dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Download-Ordner konnte nicht angelegt werden: {e}"))?;
+    let target = dir.join(&asset.name);
+    let part = dir.join(format!("{}.part", asset.name));
+    let meta_path = dir.join(format!("{}.part.json", asset.name));
+    let meta = PartialMeta::of(asset);
+
+    // Nur denselben Download fortsetzen; alles andere im Ordner ist veraltet.
+    let same_download = fs::read(&meta_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PartialMeta>(&bytes).ok())
+        .is_some_and(|old| old == meta);
+    if !same_download {
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).map_err(|e| format!("Download-Ordner konnte nicht angelegt werden: {e}"))?;
+        let json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        fs::write(&meta_path, json).map_err(|e| format!("Download-Info konnte nicht gespeichert werden: {e}"))?;
+    }
+    let mut offset = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if asset.size > 0 && offset > asset.size {
+        offset = 0;
+    }
+
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("Grimoire-Launcher/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(6 * 60 * 60))
         .build()
         .map_err(|e| format!("HTTP-Client konnte nicht gestartet werden: {e}"))?;
-    let mut response = client
-        .get(url)
-        .header("Accept", "application/octet-stream")
-        .send()
-        .map_err(|e| format!("Download nicht möglich: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("Download fehlgeschlagen: Server antwortete mit {}", response.status()));
-    }
-    let total = if total > 0 { Some(total) } else { response.content_length() };
+    let total = (asset.size > 0).then_some(asset.size);
 
-    let tmp = target.with_extension("part");
-    let mut file = File::create(&tmp).map_err(|e| format!("Datei konnte nicht angelegt werden: {e}"))?;
-    let mut downloaded: u64 = 0;
-    let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
-    // reqwest::blocking::Response implementiert std::io::Read – daraus streamen wir.
-    let mut buffer = [0u8; 64 * 1024];
+    if offset == 0 || total != Some(offset) {
+        let mut request = client.get(&asset.url).header("Accept", "application/octet-stream");
+        if offset > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        let mut response = request.send().map_err(|e| format!("Download nicht möglich: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("Download fehlgeschlagen: Server antwortete mit {status}"));
+        }
+        // 206 = Server setzt fort; 200 = Server schickt alles neu.
+        let resumed = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+        if !resumed {
+            offset = 0;
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resumed)
+            .truncate(!resumed)
+            .open(&part)
+            .map_err(|e| format!("Datei konnte nicht angelegt werden: {e}"))?;
+        let total = total.or_else(|| response.content_length().map(|len| len + offset));
+
+        let mut downloaded = offset;
+        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        let mut buffer = vec![0u8; 256 * 1024];
+        loop {
+            let read = response.read(&mut buffer).map_err(|e| {
+                format!("Download brach ab: {e}. Ein erneuter Klick auf Installieren setzt ihn fort.")
+            })?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read]).map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
+            downloaded += read as u64;
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                last_emit = Instant::now();
+                let _ = app.emit(EVENT_INSTALL_PROGRESS, InstallProgress { game_id: game_id.to_string(), downloaded, total });
+            }
+        }
+        file.flush().map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
+        let _ = app.emit(EVENT_INSTALL_PROGRESS, InstallProgress { game_id: game_id.to_string(), downloaded, total });
+    }
+
+    if let Err(err) = verify_file(&part, asset.size, asset.sha256.as_deref()) {
+        // Beschädigte Datei verwerfen, damit der nächste Versuch sauber neu beginnt.
+        let _ = fs::remove_dir_all(dir);
+        return Err(err);
+    }
+    if asset.sha256.is_none() {
+        eprintln!("[install] {}: GitHub liefert keine Prüfsumme, nur die Größe wurde geprüft.", asset.name);
+    }
+    fs::rename(&part, &target).map_err(|e| format!("Datei konnte nicht fertiggestellt werden: {e}"))?;
+    let _ = fs::remove_file(&meta_path);
+    Ok(target)
+}
+
+/// Prüft Größe (falls bekannt) und SHA-256 (falls bekannt) einer heruntergeladenen Datei.
+fn verify_file(path: &Path, expected_size: u64, expected_sha256: Option<&str>) -> Result<(), String> {
+    let actual_size = fs::metadata(path).map_err(|e| format!("Download nicht lesbar: {e}"))?.len();
+    if expected_size > 0 && actual_size != expected_size {
+        return Err(format!(
+            "Download unvollständig ({actual_size} von {expected_size} Bytes). Bitte erneut installieren."
+        ));
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_file(path)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("Download beschädigt: Die SHA-256-Prüfsumme stimmt nicht mit dem Release überein. Bitte erneut installieren.".into());
+        }
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest as _, Sha256};
+    let mut file = File::open(path).map_err(|e| format!("Download nicht lesbar: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
     loop {
-        let read = response.read(&mut buffer).map_err(|e| format!("Download brach ab: {e}"))?;
+        let read = file.read(&mut buffer).map_err(|e| format!("Download nicht lesbar: {e}"))?;
         if read == 0 {
             break;
         }
-        file.write_all(&buffer[..read]).map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
-        downloaded += read as u64;
-        if last_emit.elapsed() >= PROGRESS_INTERVAL {
-            last_emit = Instant::now();
-            let _ = app.emit(EVENT_INSTALL_PROGRESS, InstallProgress { game_id: game_id.to_string(), downloaded, total });
-        }
+        hasher.update(&buffer[..read]);
     }
-    file.flush().map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
-    drop(file);
-    fs::rename(&tmp, target).map_err(|e| format!("Datei konnte nicht fertiggestellt werden: {e}"))?;
-    let _ = app.emit(EVENT_INSTALL_PROGRESS, InstallProgress { game_id: game_id.to_string(), downloaded, total });
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Verschiebt eine Datei; fällt auf Kopieren zurück, falls Quelle und Ziel auf verschiedenen Laufwerken liegen.
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to).map_err(|e| format!("Download konnte nicht in den Spielordner kopiert werden: {e}"))?;
+    let _ = fs::remove_file(from);
     Ok(())
 }
 
@@ -440,6 +552,28 @@ mod tests {
         assert!(err.contains("ausführbare"), "{err}");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn verify_file_checks_size_and_sha256() {
+        let dir = temp_dir("verify");
+        let file = dir.join("game.zip");
+        fs::write(&file, b"abc").unwrap();
+        // SHA-256("abc")
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_file(&file, 3, Some(sha)).is_ok());
+        assert!(verify_file(&file, 0, None).is_ok(), "ohne Angaben keine Prüfung");
+        assert!(verify_file(&file, 4, Some(sha)).unwrap_err().contains("unvollständig"));
+        let wrong = "0".repeat(64);
+        assert!(verify_file(&file, 3, Some(&wrong)).unwrap_err().contains("Prüfsumme"));
+        assert!(verify_file(&file, 3, Some(&sha.to_uppercase())).is_ok(), "Groß-/Kleinschreibung egal");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_dir_sits_next_to_games() {
+        let games = Path::new("/data/app/games");
+        assert_eq!(download_dir(games, "nebelburg"), Path::new("/data/app/downloads/nebelburg"));
     }
 
     #[test]

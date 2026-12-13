@@ -1,3 +1,4 @@
+import { isNewerVersion } from '../version';
 import type { Game, RunningSession } from '../types';
 import { formatPlaytime, formatRelativeDay } from '../format';
 import { Cover } from './Cover';
@@ -11,7 +12,7 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, running, latestTag, onOpen }: GameCardProps) {
-  const updateAvailable = Boolean(game.repo && game.install && latestTag && latestTag !== game.install.tag);
+  const updateAvailable = Boolean(game.repo && game.install && isNewerVersion(latestTag, game.install.tag));
   const notInstalled = Boolean(game.repo) && !game.install;
   return (
     <button type="button" className={`card${running ? ' card--running' : ''}`} onClick={() => onOpen(game.id)} title={game.title}>

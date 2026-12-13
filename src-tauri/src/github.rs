@@ -27,6 +27,9 @@ pub struct AssetInfo {
     pub name: String,
     pub size: u64,
     pub url: String,
+    /// SHA-256 (Kleinbuchstaben-Hex) laut GitHub (`digest`), falls GitHub ihn liefert.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Neueste stabile Version eines Repos samt ausgewähltem Asset.
@@ -71,6 +74,14 @@ struct GhAsset {
     name: Option<String>,
     size: Option<u64>,
     browser_download_url: Option<String>,
+    /// Von GitHub berechnete Prüfsumme, Format `sha256:<hex>`.
+    digest: Option<String>,
+}
+
+/// Liest `sha256:<64 Hex-Zeichen>` aus dem GitHub-Feld `digest`; alles andere wird ignoriert.
+pub fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
+    let hex = digest?.trim().strip_prefix("sha256:")?.to_ascii_lowercase();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
 impl GhRelease {
@@ -84,7 +95,8 @@ impl GhRelease {
             .filter_map(|a| {
                 let name = a.name.filter(|n| !n.trim().is_empty())?;
                 let url = a.browser_download_url?;
-                Some(AssetInfo { name, size: a.size.unwrap_or(0), url })
+                let sha256 = parse_sha256_digest(a.digest.as_deref());
+                Some(AssetInfo { name, size: a.size.unwrap_or(0), url, sha256 })
             })
             .collect();
         let meta = ReleaseInfo {
@@ -298,7 +310,7 @@ mod tests {
     use super::*;
 
     fn asset(name: &str) -> AssetInfo {
-        AssetInfo { name: name.into(), size: 1024, url: format!("https://example.com/{name}") }
+        AssetInfo { name: name.into(), size: 1024, url: format!("https://example.com/{name}"), sha256: None }
     }
 
     #[test]
@@ -371,7 +383,8 @@ mod tests {
             "name": "Nebelburg 1.2.3",
             "published_at": "2026-11-01T10:00:00Z",
             "assets": [
-                { "name": "game-windows-x64.zip", "size": 12345, "browser_download_url": "https://dl/x.zip" },
+                { "name": "game-windows-x64.zip", "size": 12345, "browser_download_url": "https://dl/x.zip",
+                  "digest": "sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789" },
                 { "name": "", "size": 0, "browser_download_url": "https://dl/empty" },
                 { "name": "no-url" }
             ]
@@ -381,8 +394,22 @@ mod tests {
         assert_eq!(info.tag, "v1.2.3");
         assert_eq!(assets.len(), 1, "Assets ohne Name/URL werden aussortiert");
         assert_eq!(assets[0].name, "game-windows-x64.zip");
+        assert_eq!(
+            assets[0].sha256.as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
+            "digest wird gelesen und normalisiert"
+        );
         assert_eq!(info.asset, None, "Auswahl passiert separat");
         assert_eq!(info.published_at.as_deref(), Some("2026-11-01T10:00:00Z"));
+    }
+
+    #[test]
+    fn digest_parsing_rejects_other_formats() {
+        assert_eq!(parse_sha256_digest(None), None);
+        assert_eq!(parse_sha256_digest(Some("sha512:abcd")), None);
+        assert_eq!(parse_sha256_digest(Some("sha256:1234")), None, "zu kurz");
+        assert_eq!(parse_sha256_digest(Some(&format!("sha256:{}", "z".repeat(64)))), None, "kein Hex");
+        assert_eq!(parse_sha256_digest(Some(&format!("sha256:{}", "a".repeat(64)))), Some("a".repeat(64)));
     }
 
     #[test]
