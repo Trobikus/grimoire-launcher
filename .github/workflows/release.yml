@@ -1,0 +1,104 @@
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Validate release tag and project version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+            throw "Release tag must use semantic versioning: vMAJOR.MINOR.PATCH"
+          }
+          $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
+          $cargo = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargoVersionMatch = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $cargoVersionMatch.Success) {
+            throw "Could not read the Cargo package version"
+          }
+          $cargoVersion = $cargoVersionMatch.Groups[1].Value
+          $expected = "v$($config.version)"
+          if ($tag -ne $expected) {
+            throw "Tag $tag does not match tauri.conf.json version $expected"
+          }
+          if ($package.version -ne $config.version -or $cargoVersion -ne $config.version) {
+            throw "package.json, Cargo.toml and tauri.conf.json versions must match"
+          }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run release quality gates
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { throw "TypeScript typecheck failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Rust tests failed" }
+
+      - name: Build signed-independent Windows installers
+        run: npm run tauri -- build --bundles nsis,msi
+
+      - name: Prepare release assets and checksums
+        shell: pwsh
+        run: |
+          $bundle = "src-tauri/target/release/bundle"
+          $assets = Get-ChildItem -Path $bundle -Recurse -File |
+            Where-Object { $_.Extension -in @(".exe", ".msi") }
+          if (-not ($assets | Where-Object { $_.Extension -eq ".exe" })) {
+            throw "NSIS installer was not produced"
+          }
+          if (-not ($assets | Where-Object { $_.Extension -eq ".msi" })) {
+            throw "MSI installer was not produced"
+          }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $assets | ForEach-Object {
+            Copy-Item $_.FullName "release-assets/$($_.Name)"
+          }
+          $manifest = [ordered]@{
+            product = "Grimoire Launcher"
+            version = "${{ github.ref_name }}"
+            tag = "${{ github.ref_name }}"
+            source_repository = "${{ github.repository }}"
+            source_commit = "${{ github.sha }}"
+            platform = "windows-x64"
+            generated_at_utc = (Get-Date).ToUniversalTime().ToString("o")
+            files = @((Get-ChildItem release-assets -File | Select-Object -ExpandProperty Name))
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content "release-assets/release-manifest.json" -Encoding utf8
+          Get-ChildItem release-assets -File |
+            Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($_.Name)"
+            } | Set-Content "release-assets/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish release to public releases repository
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: Trobikus/grimoire-launcher-releases
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          name: Grimoire Launcher ${{ github.ref_name }}
+          target_commitish: main
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            release-assets/*
