@@ -114,4 +114,6 @@ export type GameStartAction = 'keep' | 'minimize' | 'tray';
 export interface Settings {
   closeToTray: boolean;
   onGameStart: GameStartAction;
+  /** Eigener Ordner für neue Installationen; null = Standardordner. */
+  installDir: string | null;
 }

@@ -239,9 +239,33 @@ impl Store {
         self.games_dir.join(game_id)
     }
 
+    /// Zielordner einer (Neu-)Installation. Ein bereits installiertes Spiel bleibt an seinem Ort,
+    /// ein neues Spiel kommt unter `<eigener Ordner>/<id>/`, sonst in den Standardordner.
+    pub fn install_dir_for(&self, game_id: &str, custom_root: Option<&Path>) -> PathBuf {
+        if let Some(install) = self.game(game_id).and_then(|g| g.install.as_ref()) {
+            return match &install.dir {
+                Some(dir) => PathBuf::from(dir),
+                None => self.install_dir(game_id),
+            };
+        }
+        match custom_root {
+            Some(root) => root.join(game_id),
+            None => self.install_dir(game_id),
+        }
+    }
+
     /// Löscht das Installationsverzeichnis eines Spiels (beim Entfernen aus der Bibliothek).
-    pub fn delete_install_dir(&self, game_id: &str) {
-        let dir = self.install_dir(game_id);
+    /// `recorded` ist der gespeicherte Installationsort; gelöscht wird nur ein Ordner,
+    /// der genau `<id>` heißt, damit nie versehentlich ein fremder Ordner verschwindet.
+    pub fn delete_install_dir(&self, game_id: &str, recorded: Option<&str>) {
+        let dir = match recorded {
+            Some(dir) => PathBuf::from(dir),
+            None => self.install_dir(game_id),
+        };
+        if dir.file_name().and_then(|n| n.to_str()) != Some(game_id) {
+            eprintln!("[store] Installationsordner {} wird nicht gelöscht (Name passt nicht zur Spiel-ID)", dir.display());
+            return;
+        }
         if dir.is_dir()
             && let Err(err) = fs::remove_dir_all(&dir) {
                 eprintln!("[store] Installationsordner konnte nicht gelöscht werden: {err}");
@@ -639,6 +663,46 @@ mod tests {
         // Externe Dateien (nicht in covers/) werden nie gelöscht.
         store.delete_cover_if_unused(Some(src.to_str().unwrap()));
         assert!(src.exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn install_dir_for_keeps_existing_location_and_uses_custom_root_for_new_games() {
+        let (mut store, dir) = temp_store("install-dir-for");
+        let game = store.add_game(input("Spiel", "C:\\spiel.exe"), 1).expect("added");
+        let root = dir.join("eigene-spiele");
+
+        // Neues Spiel: eigener Ordner, sonst Standard.
+        assert_eq!(store.install_dir_for(&game.id, Some(&root)), root.join(&game.id));
+        assert_eq!(store.install_dir_for(&game.id, None), store.install_dir(&game.id));
+
+        // Alte Installation ohne gespeicherten Ort: bleibt im Standardordner, auch wenn ein eigener Ordner gesetzt ist.
+        store.game_mut(&game.id).unwrap().install = Some(InstallInfo {
+            tag: "v1".into(),
+            asset_name: "a.zip".into(),
+            installed_at: String::new(),
+            dir: None,
+        });
+        assert_eq!(store.install_dir_for(&game.id, Some(&root)), store.install_dir(&game.id));
+
+        // Gespeicherter Ort gewinnt.
+        let elsewhere = dir.join("woanders").join(&game.id);
+        store.game_mut(&game.id).unwrap().install.as_mut().unwrap().dir = Some(elsewhere.to_string_lossy().to_string());
+        assert_eq!(store.install_dir_for(&game.id, Some(&root)), elsewhere);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn delete_install_dir_only_removes_folders_named_after_the_game() {
+        let (store, dir) = temp_store("delete-guard");
+        let safe = dir.join("spiele").join("abc");
+        let foreign = dir.join("wichtige-dateien");
+        fs::create_dir_all(&safe).unwrap();
+        fs::create_dir_all(&foreign).unwrap();
+        store.delete_install_dir("abc", Some(safe.to_str().unwrap()));
+        assert!(!safe.exists());
+        store.delete_install_dir("abc", Some(foreign.to_str().unwrap()));
+        assert!(foreign.exists(), "fremder Ordner darf nicht gelöscht werden");
         cleanup(&dir);
     }
 }

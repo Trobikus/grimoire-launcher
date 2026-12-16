@@ -177,7 +177,8 @@ pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, id: String) ->
         st.store.delete_cover_if_unused(removed.cover_path.as_deref());
         // Installationsordner von Repo-Spielen mit aufräumen.
         if removed.repo.is_some() {
-            st.store.delete_install_dir(&id);
+            let recorded = removed.install.as_ref().and_then(|i| i.dir.as_deref());
+            st.store.delete_install_dir(&id, recorded);
         }
         st.installing.remove(&id);
     }
@@ -240,7 +241,8 @@ pub fn get_settings(state: State<'_, SettingsState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<'_, SettingsState>, settings: Settings) -> Result<Settings, String> {
+pub fn set_settings(state: State<'_, SettingsState>, mut settings: Settings) -> Result<Settings, String> {
+    settings.install_dir = crate::settings::validate_install_dir(settings.install_dir.as_deref())?;
     let mut store = state.0.lock().unwrap_or_else(|e| e.into_inner());
     store
         .set(settings)

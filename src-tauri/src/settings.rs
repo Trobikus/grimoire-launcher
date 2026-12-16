@@ -28,6 +28,25 @@ pub struct Settings {
     /// Schließen-Knopf versteckt das Fenster im Tray, statt den Launcher zu beenden.
     pub close_to_tray: bool,
     pub on_game_start: GameStartAction,
+    /// Eigener Ordner für neue Spielinstallationen (`None` = Standardordner im Datenverzeichnis).
+    pub install_dir: Option<String>,
+}
+
+/// Prüft einen gewählten Installationsordner: absolut, anlegbar und beschreibbar.
+/// Gibt den bereinigten Pfad zurück, ein leerer Wert bedeutet „Standard“.
+pub fn validate_install_dir(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("Der Installationsordner muss ein vollständiger Pfad sein (z. B. D:\\Spiele).".into());
+    }
+    fs::create_dir_all(path).map_err(|e| format!("Der Ordner konnte nicht angelegt werden: {e}"))?;
+    let probe = path.join(".grimoire-schreibtest");
+    fs::write(&probe, b"ok").map_err(|e| format!("In diesen Ordner kann nicht geschrieben werden: {e}"))?;
+    let _ = fs::remove_file(&probe);
+    Ok(Some(raw.to_string()))
 }
 
 /// Lädt und speichert die Einstellungen; Fehler führen nie zum Absturz, sondern zu Standardwerten.
@@ -105,7 +124,7 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let mut store = SettingsStore::open(&dir);
         store
-            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray })
+            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray, install_dir: None })
             .unwrap();
         let reopened = SettingsStore::open(&dir);
         assert!(reopened.get().close_to_tray);
@@ -128,7 +147,26 @@ mod tests {
 
     #[test]
     fn json_uses_camel_case() {
-        let json = serde_json::to_string(&Settings { close_to_tray: true, on_game_start: GameStartAction::Minimize }).unwrap();
-        assert_eq!(json, r#"{"closeToTray":true,"onGameStart":"minimize"}"#);
+        let json = serde_json::to_string(&Settings {
+            close_to_tray: true,
+            on_game_start: GameStartAction::Minimize,
+            install_dir: Some("D:\\Spiele".into()),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"closeToTray":true,"onGameStart":"minimize","installDir":"D:\\Spiele"}"#);
+    }
+
+    #[test]
+    fn install_dir_is_validated() {
+        assert_eq!(validate_install_dir(None).unwrap(), None);
+        assert_eq!(validate_install_dir(Some("   ")).unwrap(), None);
+        assert!(validate_install_dir(Some("relativer/pfad")).is_err());
+        let dir = temp_dir("install-dir");
+        let target = dir.join("spiele");
+        let ok = validate_install_dir(Some(target.to_str().unwrap())).unwrap();
+        assert_eq!(ok.as_deref(), target.to_str());
+        assert!(target.is_dir());
+        assert!(!target.join(".grimoire-schreibtest").exists());
+        let _ = fs::remove_dir_all(dir);
     }
 }

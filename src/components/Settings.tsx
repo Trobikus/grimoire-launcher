@@ -41,7 +41,17 @@ export function Settings({ appVersion, onError }: Props) {
     try {
       setSettings(await api.setSettings(next));
     } catch (err) {
+      // Ungültige Eingabe (z. B. Ordner nicht beschreibbar): alten Stand wiederherstellen.
       setSettings(settings);
+      onError(errorMessage(err));
+    }
+  };
+
+  const chooseFolder = async () => {
+    try {
+      const folder = await api.pickFolder();
+      if (folder) await update({ installDir: folder });
+    } catch (err) {
       onError(errorMessage(err));
     }
   };
@@ -108,6 +118,36 @@ export function Settings({ appVersion, onError }: Props) {
             ))}
           </select>
         </label>
+      </div>
+
+      <div className="settings__group">
+        <h2 className="settings__heading">Spiele</h2>
+
+        <div className="settings__row settings__row--static">
+          <span className="settings__text">
+            <span className="settings__label">Installationsordner</span>
+            <span className="settings__hint">
+              {settings.installDir ? (
+                <code className="settings__path">{settings.installDir}</code>
+              ) : (
+                'Standard: im Datenordner des Launchers'
+              )}
+            </span>
+            <span className="settings__hint">
+              Gilt für neue Installationen. Bereits installierte Spiele bleiben an ihrem Ort.
+            </span>
+          </span>
+          <span className="settings__actions">
+            <button type="button" className="btn" onClick={() => void chooseFolder()}>
+              Ändern…
+            </button>
+            {settings.installDir && (
+              <button type="button" className="btn" onClick={() => void update({ installDir: null })}>
+                Zurücksetzen
+              </button>
+            )}
+          </span>
+        </div>
       </div>
 
       <div className="settings__group">
