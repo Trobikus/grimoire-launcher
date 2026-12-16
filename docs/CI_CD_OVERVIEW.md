@@ -23,7 +23,7 @@ Automatisch, sobald `src-tauri/tauri.conf.json` auf `main` geändert wird (oder 
 ## Sicherheit
 
 - Workflow-Rechte: nur der Release-Workflow darf schreiben (`contents: write`), die CI ist read-only.
-- Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; optionale Variable `UPDATE_BASE_URL` (Standard `https://grimoire-interactive.de/launcher`).
+- Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; optionale Variable `UPDATE_BASE_URL` (Standard: `https://github.com/Trobikus/grimoire-launcher/releases/latest/download`, das neueste GitHub-Release).
 - Keine Zugangsdaten im Quellcode.
 
 ## Noch nicht umgesetzt

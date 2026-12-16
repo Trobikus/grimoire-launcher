@@ -1,8 +1,9 @@
 # Release-Ablauf
 
-Der Quellcode bleibt im privaten Repo `Trobikus/grimoire-launcher`. Veröffentlicht wird der
-Launcher auf der eigenen Website: Das Release baut alles und legt ein fertiges Website-Paket
-bereit, das du dort hochlädst.
+Das Release baut alles und legt es als GitHub-Release in `Trobikus/grimoire-launcher` ab. Launcher und
+Website holen sich ihre Daten direkt von dort, ein manueller Upload ist nicht nötig. Dafür muss das Repo
+**öffentlich** sein (*Settings → General → Danger Zone → Change visibility*), sonst sind die Dateien ohne
+Anmeldung nicht erreichbar.
 
 ## 1. Einrichtung (bereits erledigt)
 
@@ -12,7 +13,7 @@ Im privaten Repo unter *Settings → Secrets and variables → Actions*:
 | --- | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | privater Update-Schlüssel (`grimoire-launcher.key`) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret | Passwort dazu |
-| `UPDATE_BASE_URL` | Variable, optional | überschreibt den festen Standard `https://grimoire-interactive.de/launcher` |
+| `UPDATE_BASE_URL` | Variable, optional | überschreibt den Standard `https://github.com/Trobikus/grimoire-launcher/releases/latest/download` (nur nötig, wenn die Updates woanders liegen sollen) |
 
 Der passende öffentliche Schlüssel steht in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
 Geht der private Schlüssel verloren, können installierte Launcher keine Updates mehr annehmen:
@@ -27,32 +28,39 @@ bitte sicher sichern. Niemals Schlüssel einchecken oder im Chat teilen.
    - führt Typecheck, Build und Rust-Tests aus,
    - baut NSIS- und MSI-Installer, signiert die Update-Pakete und erzeugt `latest.json`, `SHA256SUMS.txt` und `release-manifest.json`,
    - setzt das Tag `v<version>` und legt ein Release im privaten Repo an,
-   - speichert das Build-Artefakt `website-v<version>` mit allen Dateien für die Website.
-3. Die Website bindet den Launcher aus diesem Paket ein (Ordner `UPDATE_BASE_URL`). `latest.json` muss zuletzt
-   bereitgestellt werden, damit Launcher nie auf eine noch fehlende Datei zeigen.
+   - speichert zusätzlich das Build-Artefakt `website-v<version>` (Kopie aller Dateien, falls sie doch selbst gehostet werden sollen).
+3. Fertig: Das neueste Release wird von GitHub als „Latest“ ausgeliefert, Launcher und Website sehen es sofort.
 
 Manuell nachholen: *Actions → Release → Run workflow* (z. B. nach einem Fehlschlag, wenn das Tag noch nicht existiert).
 
 ## Dateinamen und Download-Link
 
-Im Website-Ordner liegen (Beispiel für Version 0.2.0):
+Im Release liegen (Beispiel für Version 0.2.1):
 
 | Datei | Zweck |
 | --- | --- |
 | `Grimoire-Launcher-Setup.exe` | **fester Name für den Download-Button**, immer die neueste Version |
-| `Grimoire-Launcher_0.2.0_x64-setup.exe` | dieselbe Datei mit Version im Namen (wird vom Selbstupdate genutzt) |
-| `Grimoire-Launcher_0.2.0_x64-setup.exe.sig` | Update-Signatur dazu |
-| `Grimoire-Launcher_0.2.0_x64_en-US.msi` | MSI-Installer (für Firmen-Rollout, optional) |
+| `Grimoire-Launcher_0.2.1_x64-setup.exe` | dieselbe Datei mit Version im Namen (wird vom Selbstupdate genutzt) |
+| `Grimoire-Launcher_0.2.1_x64-setup.exe.sig` | Update-Signatur dazu |
+| `Grimoire-Launcher_0.2.1_x64_en-US.msi` | MSI-Installer (für Firmen-Rollout, optional) |
 | `latest.json` | Update-Beschreibung, wird vom Launcher abgefragt |
 | `SHA256SUMS.txt`, `release-manifest.json` | Prüfsummen und Release-Infos |
 
-Direkter Download-Link: `https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`.
-Die genauen Namen der versionierten Dateien stehen am Ende jedes Release-Laufs im Log des Schritts
-„Website-Paket zusammenstellen“ und in `release-manifest.json`.
+Direkter Download-Link, immer die neueste Version:
+`https://github.com/Trobikus/grimoire-launcher/releases/latest/download/Grimoire-Launcher-Setup.exe`.
+Die Namen der versionierten Dateien stehen in `release-manifest.json`.
 
-Die Marketingseite `https://grimoire-interactive.de/games` verlinkt für Neuinstallationen auf
-`https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`. Der Pfad `/launcher` ist
-frei wählbar; wird er geändert, nur die Variable `UPDATE_BASE_URL` anpassen.
+### Aktuelle Version auf der Website anzeigen
+
+Die Website fragt die öffentliche GitHub-API ab, ohne Anmeldung:
+
+- `GET https://api.github.com/repos/Trobikus/grimoire-launcher/releases/latest`
+  liefert `tag_name` (z. B. `v0.2.1`), `published_at`, `body` (Release-Notizen) und `assets[]`
+  mit `name`, `size` und `browser_download_url`.
+- Alternativ ohne API-Limit: `https://github.com/Trobikus/grimoire-launcher/releases/latest/download/latest.json`
+  enthält `version`, `pub_date` und die Download-Adresse.
+- Die API erlaubt ohne Token 60 Anfragen pro Stunde und IP. Die Website sollte das Ergebnis serverseitig
+  oder im Browser für einige Minuten zwischenspeichern.
 
 ## 3. Wie das Selbstupdate funktioniert
 

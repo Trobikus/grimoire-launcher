@@ -20,8 +20,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Ordner, aus dem der Launcher seine Updates lädt. Die Actions-Variable UPDATE_BASE_URL überschreibt den Standard.
-  UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL || 'https://grimoire-interactive.de/launcher' }}
+  # Ordner, aus dem der Launcher seine latest.json lädt. Standard: das jeweils neueste GitHub-Release
+  # (das Repo muss dafür öffentlich sein). Die Actions-Variable UPDATE_BASE_URL überschreibt den Standard.
+  UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL || format('https://github.com/{0}/releases/latest/download', github.repository) }}
 
 jobs:
   check:
@@ -98,7 +99,7 @@ jobs:
         run: |
           $base = "$env:UPDATE_BASE_URL".Trim().TrimEnd("/")
           if ($base -notmatch '^https://') {
-            throw "UPDATE_BASE_URL beginnt nicht mit https:// (z. B. https://grimoire-interactive.de/launcher)."
+            throw "UPDATE_BASE_URL beginnt nicht mit https:// (z. B. https://github.com/Trobikus/grimoire-launcher/releases/latest/download)."
           }
           $conf = [ordered]@{
             '$schema' = "https://schema.tauri.app/config/2"
@@ -146,12 +147,15 @@ jobs:
           Get-ChildItem release-assets -File | Where-Object { $_.Name -match ' ' } |
             ForEach-Object { Rename-Item $_.FullName ($_.Name -replace ' ', '-') }
           $setup = $assets | Where-Object { $_.Extension -eq ".exe" } | Select-Object -First 1
+          # Fester Dateiname für den Download-Button: .../releases/latest/download/Grimoire-Launcher-Setup.exe
+          Copy-Item $setup.FullName "release-assets/Grimoire-Launcher-Setup.exe"
           $setupSig = "$($setup.FullName).sig"
           if (-not (Test-Path $setupSig)) {
             throw "Updater signature for $($setup.Name) was not produced (TAURI_SIGNING_PRIVATE_KEY missing?)"
           }
           $version = "${{ needs.check.outputs.tag }}".TrimStart("v")
-          $baseUrl = "$env:UPDATE_BASE_URL".Trim().TrimEnd("/")
+          # Der Installer liegt immer am GitHub-Release dieser Version, unabhängig vom Ort der latest.json.
+          $baseUrl = "https://github.com/${{ github.repository }}/releases/download/${{ needs.check.outputs.tag }}"
           $latest = [ordered]@{
             version = $version
             notes = "Grimoire Launcher ${{ needs.check.outputs.tag }}"
@@ -189,11 +193,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "website" | Out-Null
           Copy-Item "release-assets/*" "website/" -Exclude "*.msi.sig"
-          # Kopie unter fester Adresse für den Download-Button der Website.
-          $setup = Get-ChildItem release-assets -File -Filter "*-setup.exe" | Select-Object -First 1
-          Copy-Item $setup.FullName "website/Grimoire-Launcher-Setup.exe"
-          Write-Host "Versionierter Installer: $($setup.Name)"
-          Write-Host "Fester Download-Link:    $env:UPDATE_BASE_URL/Grimoire-Launcher-Setup.exe"
+          Write-Host "Fester Download-Link: https://github.com/${{ github.repository }}/releases/latest/download/Grimoire-Launcher-Setup.exe"
 
       - name: Website-Paket als Build-Artefakt speichern
         uses: actions/upload-artifact@v4
