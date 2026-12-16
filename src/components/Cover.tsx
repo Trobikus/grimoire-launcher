@@ -3,11 +3,11 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Game } from '../types';
 
 const PLACEHOLDER_TONES = [
-  'linear-gradient(145deg, #3b2a7a, #1d1640)',
-  'linear-gradient(145deg, #1f4e6e, #122036)',
-  'linear-gradient(145deg, #6e2a5a, #2a1226)',
-  'linear-gradient(145deg, #2a6e4a, #102a1e)',
-  'linear-gradient(145deg, #7a5a2a, #2e2212)',
+  'linear-gradient(145deg, #4a3a1a, #1a150a)',
+  'linear-gradient(145deg, #3d2a2a, #170f0f)',
+  'linear-gradient(145deg, #2f3a2a, #11160e)',
+  'linear-gradient(145deg, #2a3340, #0f1218)',
+  'linear-gradient(145deg, #40302a, #18110e)',
 ];
 
 function toneFor(id: string): string {
