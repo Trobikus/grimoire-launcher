@@ -118,6 +118,10 @@ jobs:
           # Update-Signaturen mitveröffentlichen und latest.json für den Launcher-Updater erzeugen.
           $sigs = Get-ChildItem -Path $bundle -Recurse -File -Filter "*.sig"
           $sigs | ForEach-Object { Copy-Item $_.FullName "release-assets/$($_.Name)" }
+          # Dateinamen ohne Leerzeichen (Tauri nutzt den Produktnamen "Grimoire Launcher"):
+          # sauber verlinkbar, z. B. Grimoire-Launcher_0.2.0_x64-setup.exe
+          Get-ChildItem release-assets -File | Where-Object { $_.Name -match ' ' } |
+            ForEach-Object { Rename-Item $_.FullName ($_.Name -replace ' ', '-') }
           $setup = $assets | Where-Object { $_.Extension -eq ".exe" } | Select-Object -First 1
           $setupSig = "$($setup.FullName).sig"
           if (-not (Test-Path $setupSig)) {
@@ -132,7 +136,7 @@ jobs:
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
                 signature = (Get-Content $setupSig -Raw).Trim()
-                url = "$baseUrl/$([uri]::EscapeDataString($setup.Name))"
+                url = "$baseUrl/$($setup.Name -replace ' ', '-')"
               }
             }
           }
@@ -159,12 +163,16 @@ jobs:
       # Ordner `website/` = genau das, was auf die Website hochgeladen wird.
       - name: Website-Paket zusammenstellen
         shell: pwsh
+        env:
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
         run: |
           New-Item -ItemType Directory -Force -Path "website" | Out-Null
           Copy-Item "release-assets/*" "website/" -Exclude "*.msi.sig"
           # Kopie unter fester Adresse für den Download-Button der Website.
           $setup = Get-ChildItem release-assets -File -Filter "*-setup.exe" | Select-Object -First 1
           Copy-Item $setup.FullName "website/Grimoire-Launcher-Setup.exe"
+          Write-Host "Versionierter Installer: $($setup.Name)"
+          Write-Host "Fester Download-Link:    $env:UPDATE_BASE_URL/Grimoire-Launcher-Setup.exe"
 
       - name: Website-Paket als Build-Artefakt speichern
         uses: actions/upload-artifact@v4

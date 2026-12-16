@@ -30,6 +30,23 @@ bitte sicher sichern. Niemals Schlüssel einchecken oder im Chat teilen.
 5. Den Inhalt von `website-v0.2.0` in den Website-Ordner (`UPDATE_BASE_URL`) hochladen.
    `latest.json` muss zuletzt hochgeladen werden, damit Launcher nie auf eine noch fehlende Datei zeigen.
 
+## Dateinamen und Download-Link
+
+Im Website-Ordner liegen (Beispiel für Version 0.2.0):
+
+| Datei | Zweck |
+| --- | --- |
+| `Grimoire-Launcher-Setup.exe` | **fester Name für den Download-Button**, immer die neueste Version |
+| `Grimoire-Launcher_0.2.0_x64-setup.exe` | dieselbe Datei mit Version im Namen (wird vom Selbstupdate genutzt) |
+| `Grimoire-Launcher_0.2.0_x64-setup.exe.sig` | Update-Signatur dazu |
+| `Grimoire-Launcher_0.2.0_x64_en-US.msi` | MSI-Installer (für Firmen-Rollout, optional) |
+| `latest.json` | Update-Beschreibung, wird vom Launcher abgefragt |
+| `SHA256SUMS.txt`, `release-manifest.json` | Prüfsummen und Release-Infos |
+
+Direkter Download-Link: `https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`.
+Die genauen Namen der versionierten Dateien stehen am Ende jedes Release-Laufs im Log des Schritts
+„Website-Paket zusammenstellen“ und in `release-manifest.json`.
+
 Die Marketingseite `https://grimoire-interactive.de/games` verlinkt für Neuinstallationen auf
 `https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`. Der Pfad `/launcher` ist
 frei wählbar; wird er geändert, nur die Variable `UPDATE_BASE_URL` anpassen.
