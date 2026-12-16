@@ -9,6 +9,8 @@ mod process;
 mod store;
 mod timeutil;
 mod tracker;
+#[cfg(desktop)]
+mod tray;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,15 +21,23 @@ use crate::tracker::Tracker;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Nur eine Instanz: Ein zweiter Start bringt das laufende Fenster nach vorn.
+    // Muss als erstes Plugin registriert werden.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::show_main_window(app);
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // Selbstupdate: prüft signierte Updates aus dem öffentlichen Release-Repo.
+            // Selbstupdate: prüft signierte Updates aus den GitHub-Releases.
             #[cfg(desktop)]
             {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
                 app.handle().plugin(tauri_plugin_process::init())?;
+                tray::setup(app.handle())?;
             }
 
             let data_dir = app.path().app_data_dir()?;
