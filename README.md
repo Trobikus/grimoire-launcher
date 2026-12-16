@@ -150,3 +150,7 @@ scripts/                  Hilfsmittel: Icon erzeugen, Screenshot/UI-Probe
 python scripts/make_icon.py src-tauri/icons/icon-source.png
 npx tauri icon src-tauri/icons/icon-source.png
 ```
+
+## Lizenz
+
+Alle Rechte vorbehalten. Der Code ist zur Einsicht öffentlich, aber nicht frei nutzbar; siehe [`LICENSE`](LICENSE).
