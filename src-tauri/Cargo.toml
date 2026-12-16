@@ -1,6 +1,6 @@
 [package]
 name = "grimoire-launcher"
-version = "0.1.0"
+version = "0.2.0"
 description = "Launcher und Spielebibliothek für Grimoire Interactive – mit Spielzeit-Tracking"
 authors = ["Grimoire Interactive"]
 edition = "2024"
