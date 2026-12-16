@@ -31,6 +31,7 @@ pub fn run() {
     }));
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Selbstupdate: prüft signierte Updates aus den GitHub-Releases.

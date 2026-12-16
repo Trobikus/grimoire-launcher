@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { notifyOnce } from '../notify';
 
 /** Wie oft der Launcher im Hintergrund nach einer neuen Version fragt. */
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -25,6 +26,7 @@ export function UpdateBanner({ blocked }: { blocked: boolean }) {
     try {
       const update = await check();
       if (update) {
+        void notifyOnce(`launcher:${update.version}`, 'Launcher-Update verfügbar', `Grimoire Launcher ${update.version} kann installiert werden.`);
         setPhase((prev) => (prev.kind === 'idle' || prev.kind === 'available' ? { kind: 'available', update } : prev));
       }
     } catch (err) {

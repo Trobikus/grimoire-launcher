@@ -17,6 +17,7 @@
     "@fontsource-variable/manrope": "^5.3.2",
     "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-dialog": "^2",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
