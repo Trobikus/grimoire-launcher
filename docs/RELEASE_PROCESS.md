@@ -12,7 +12,7 @@ Unter *Settings → Secrets and variables → Actions* im privaten Repo:
 | --- | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | privater Update-Schlüssel (`grimoire-launcher.key`) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret | Passwort dazu |
-| `UPDATE_BASE_URL` | Variable | Ordner auf der Website, in dem die Dateien liegen, z. B. `https://deine-website.de/launcher` (ohne Schrägstrich am Ende, mit `https://`) |
+| `UPDATE_BASE_URL` | Variable | Ordner auf der Website, in dem die Dateien liegen: `https://grimoire-interactive.de/launcher` (mit `https://`, ohne Schrägstrich am Ende) |
 
 Der passende öffentliche Schlüssel steht in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
 Geht der private Schlüssel verloren, können installierte Launcher keine Updates mehr annehmen:
@@ -30,7 +30,9 @@ bitte sicher sichern. Niemals Schlüssel einchecken oder im Chat teilen.
 5. Den Inhalt von `website-v0.2.0` in den Website-Ordner (`UPDATE_BASE_URL`) hochladen.
    `latest.json` muss zuletzt hochgeladen werden, damit Launcher nie auf eine noch fehlende Datei zeigen.
 
-Die Website verlinkt für Neuinstallationen auf `Grimoire-Launcher-Setup.exe` im selben Ordner.
+Die Marketingseite `https://grimoire-interactive.de/games` verlinkt für Neuinstallationen auf
+`https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`. Der Pfad `/launcher` ist
+frei wählbar; wird er geändert, nur die Variable `UPDATE_BASE_URL` anpassen.
 
 ## 3. Wie das Selbstupdate funktioniert
 

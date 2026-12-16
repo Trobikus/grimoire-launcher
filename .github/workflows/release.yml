@@ -81,7 +81,7 @@ jobs:
         run: |
           $base = "$env:UPDATE_BASE_URL".Trim().TrimEnd("/")
           if ($base -notmatch '^https://') {
-            throw "Die Actions-Variable UPDATE_BASE_URL fehlt oder beginnt nicht mit https:// (z. B. https://deine-website.de/launcher)."
+            throw "Die Actions-Variable UPDATE_BASE_URL fehlt oder beginnt nicht mit https:// (z. B. https://grimoire-interactive.de/launcher)."
           }
           $conf = [ordered]@{
             '$schema' = "https://schema.tauri.app/config/2"
