@@ -6,6 +6,7 @@ mod github;
 mod install;
 mod model;
 mod process;
+mod settings;
 mod store;
 mod timeutil;
 mod tracker;
@@ -37,10 +38,19 @@ pub fn run() {
             {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
                 app.handle().plugin(tauri_plugin_process::init())?;
+                // Autostart: Beim Systemstart mit `--autostart` landet der Launcher unauffällig im Tray.
+                app.handle().plugin(tauri_plugin_autostart::init(
+                    tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                    Some(vec!["--autostart"]),
+                ))?;
                 tray::setup(app.handle())?;
+                if std::env::args().any(|arg| arg == "--autostart") {
+                    tray::hide_main_window(app.handle());
+                }
             }
 
             let data_dir = app.path().app_data_dir()?;
+            app.manage(settings::SettingsState(std::sync::Mutex::new(settings::SettingsStore::open(&data_dir))));
             let store = store::Store::open(&data_dir)
                 .map_err(|err| format!("Bibliothek konnte nicht geladen werden ({}): {err}", data_dir.display()))?;
             eprintln!("[launcher] Datenverzeichnis: {}", data_dir.display());
@@ -67,7 +77,24 @@ pub fn run() {
             commands::start_tracker_thread(app.handle().clone(), state);
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // „Beim Schließen in den Tray“: Fenster verstecken statt den Launcher zu beenden.
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+                && window.state::<settings::SettingsState>().get().close_to_tray
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            #[cfg(not(desktop))]
+            let _ = (window, event);
+        })
         .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::set_settings,
+            commands::get_autostart,
+            commands::set_autostart,
             commands::list_games,
             commands::get_tracking,
             commands::add_game,

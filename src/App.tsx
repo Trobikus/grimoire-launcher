@@ -7,10 +7,11 @@ import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { Store } from './components/Store';
+import { Settings } from './components/Settings';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
-type Tab = 'library' | 'store';
+type Tab = 'library' | 'store' | 'settings';
 
 function App() {
   const [tab, setTab] = useState<Tab>('library');
@@ -268,6 +269,16 @@ function App() {
           >
             Store
           </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'settings' ? 'nav-btn--active' : ''}`}
+            onClick={() => {
+              setTab('settings');
+              setSelectedId(null);
+            }}
+          >
+            Einstellungen
+          </button>
         </nav>
 
         <div className="app__status">
@@ -298,6 +309,8 @@ function App() {
       <main className="app__main">
         {!loaded ? (
           <p className="muted app__loading">Bibliothek wird geladen…</p>
+        ) : tab === 'settings' ? (
+          <Settings appVersion={appVersion} onError={setError} />
         ) : tab === 'store' ? (
           <Store
             games={games}
