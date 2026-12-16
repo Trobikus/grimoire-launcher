@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Game } from '../types';
+import { bundledCover } from '../coverArt';
 
 const PLACEHOLDER_TONES = [
   'linear-gradient(145deg, #4a3a1a, #1a150a)',
@@ -34,6 +35,12 @@ export function Cover({ game, title, coverPath, coverUrl, id, className }: Cover
   const effectivePath = coverPath ?? game?.coverPath;
   const effectiveUrl = coverUrl;
   const effectiveId = id ?? game?.id ?? effectiveTitle;
+
+  // Mitgeliefertes Key-Art der eigenen Spiele hat Vorrang vor heruntergeladenen Icons.
+  const bundled = bundledCover(effectiveTitle, game?.repo?.name);
+  if (bundled) {
+    return <img className={cls} src={bundled} alt="" draggable={false} />;
+  }
 
   if (effectivePath && !loadError) {
     return (
