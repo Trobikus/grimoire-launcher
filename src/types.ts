@@ -116,4 +116,6 @@ export interface Settings {
   onGameStart: GameStartAction;
   /** Eigener Ordner für neue Installationen; null = Standardordner. */
   installDir: string | null;
+  /** Desktop-Benachrichtigungen über neue Versionen (nur bei nicht fokussiertem Fenster). */
+  notifications: boolean;
 }

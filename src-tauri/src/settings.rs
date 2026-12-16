@@ -22,7 +22,7 @@ pub enum GameStartAction {
     Tray,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Schließen-Knopf versteckt das Fenster im Tray, statt den Launcher zu beenden.
@@ -30,6 +30,19 @@ pub struct Settings {
     pub on_game_start: GameStartAction,
     /// Eigener Ordner für neue Spielinstallationen (`None` = Standardordner im Datenverzeichnis).
     pub install_dir: Option<String>,
+    /// Desktop-Benachrichtigungen über neue Spiel- und Launcher-Versionen (nur wenn das Fenster nicht im Vordergrund ist).
+    pub notifications: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            close_to_tray: false,
+            on_game_start: GameStartAction::default(),
+            install_dir: None,
+            notifications: true,
+        }
+    }
 }
 
 /// Prüft einen gewählten Installationsordner: absolut, anlegbar und beschreibbar.
@@ -124,7 +137,7 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let mut store = SettingsStore::open(&dir);
         store
-            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray, install_dir: None })
+            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray, install_dir: None, notifications: false })
             .unwrap();
         let reopened = SettingsStore::open(&dir);
         assert!(reopened.get().close_to_tray);
@@ -142,6 +155,7 @@ mod tests {
         let loaded = SettingsStore::open(&dir).get();
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.on_game_start, GameStartAction::Keep);
+        assert!(loaded.notifications, "ein fehlendes Feld übernimmt den Standard (an)");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -151,9 +165,10 @@ mod tests {
             close_to_tray: true,
             on_game_start: GameStartAction::Minimize,
             install_dir: Some("D:\\Spiele".into()),
+            notifications: true,
         })
         .unwrap();
-        assert_eq!(json, r#"{"closeToTray":true,"onGameStart":"minimize","installDir":"D:\\Spiele"}"#);
+        assert_eq!(json, r#"{"closeToTray":true,"onGameStart":"minimize","installDir":"D:\\Spiele","notifications":true}"#);
     }
 
     #[test]

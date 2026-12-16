@@ -104,6 +104,20 @@ export function Settings({ appVersion, onError }: Props) {
 
         <label className="settings__row">
           <span className="settings__text">
+            <span className="settings__label">Über neue Versionen benachrichtigen</span>
+            <span className="settings__hint">
+              Meldung auf dem Desktop bei Spiel- und Launcher-Updates, solange das Fenster nicht im Vordergrund ist.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.notifications}
+            onChange={(e) => void update({ notifications: e.target.checked })}
+          />
+        </label>
+
+        <label className="settings__row">
+          <span className="settings__text">
             <span className="settings__label">Wenn ein Spiel startet</span>
             <span className="settings__hint">Die Spielzeit wird in jedem Fall weitergemessen.</span>
           </span>

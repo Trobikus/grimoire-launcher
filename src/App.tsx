@@ -3,6 +3,8 @@ import './App.css';
 import { api, errorMessage } from './api';
 import type { CatalogEntry, Game, GameInput, GamePatch, InstallProgress, RunningSession } from './types';
 import { formatPlaytime } from './format';
+import { isNewerVersion } from './version';
+import { notifyOnce } from './notify';
 import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
@@ -109,6 +111,16 @@ function App() {
       setInitialTabSet(true);
     }
   }, [loaded, games.length, initialTabSet]);
+
+  // Neue Spielversion gefunden: einmal pro Spiel und Version benachrichtigen (nur bei nicht fokussiertem Fenster).
+  useEffect(() => {
+    for (const game of games) {
+      const latest = latestTags[game.id];
+      if (game.repo && game.install && latest && isNewerVersion(latest, game.install.tag)) {
+        void notifyOnce(`game:${game.id}:${latest}`, `Update für ${game.title}`, `Version ${latest} ist verfügbar.`);
+      }
+    }
+  }, [games, latestTags]);
 
   const selected = games.find((g) => g.id === selectedId) ?? null;
   const runningGame = tracking ? games.find((g) => g.id === tracking.gameId) ?? null : null;
