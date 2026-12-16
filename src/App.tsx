@@ -6,6 +6,8 @@ import { formatPlaytime } from './format';
 import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
+import { SkeletonGrid } from './components/Skeleton';
+import { LibraryIcon, SettingsIcon, StoreIcon } from './components/Icons';
 import { Store } from './components/Store';
 import { Settings } from './components/Settings';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
@@ -237,7 +239,7 @@ function App() {
 
   return (
     <div className="app">
-      <header className="app__header">
+      <aside className="sidebar">
         <div className="brand">
           <div className="brand__mark">G</div>
           <div className="brand__text">
@@ -248,36 +250,39 @@ function App() {
           </div>
         </div>
 
-        <nav className="app__nav" aria-label="Hauptnavigation">
+        <nav className="sidebar__nav" aria-label="Hauptnavigation">
           <button
             type="button"
             className={`nav-btn ${tab === 'library' ? 'nav-btn--active' : ''}`}
+            aria-current={tab === 'library' ? 'page' : undefined}
             onClick={() => {
               setTab('library');
               setSelectedId(null);
             }}
           >
-            Bibliothek
+            <LibraryIcon /> Bibliothek
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'store' ? 'nav-btn--active' : ''}`}
+            aria-current={tab === 'store' ? 'page' : undefined}
             onClick={() => {
               setTab('store');
               setSelectedId(null);
             }}
           >
-            Store
+            <StoreIcon /> Store
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'settings' ? 'nav-btn--active' : ''}`}
+            aria-current={tab === 'settings' ? 'page' : undefined}
             onClick={() => {
               setTab('settings');
               setSelectedId(null);
             }}
           >
-            Einstellungen
+            <SettingsIcon /> Einstellungen
           </button>
         </nav>
 
@@ -293,8 +298,9 @@ function App() {
             </span>
           ) : null}
         </div>
-      </header>
+      </aside>
 
+      <div className="app__content">
       <UpdateBanner blocked={Boolean(tracking) || installingIds.size > 0} />
 
       {error && (
@@ -308,7 +314,7 @@ function App() {
 
       <main className="app__main">
         {!loaded ? (
-          <p className="muted app__loading">Bibliothek wird geladen…</p>
+          <SkeletonGrid label="Bibliothek wird geladen…" />
         ) : tab === 'settings' ? (
           <Settings appVersion={appVersion} onError={setError} />
         ) : tab === 'store' ? (
@@ -347,6 +353,8 @@ function App() {
           />
         )}
       </main>
+
+      </div>
 
       {editing && (
         <GameForm
