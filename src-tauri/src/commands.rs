@@ -7,13 +7,14 @@ use std::{
     time::Duration,
 };
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     github,
     install,
     model::*,
     process,
+    settings::{GameStartAction, Settings, SettingsState},
     store::Store,
     timeutil,
     tracker::{FinishedSession, TickOutcome, Tracker},
@@ -214,7 +215,53 @@ pub fn launch_game(app: AppHandle, state: State<'_, SharedState>, id: String) ->
         running
     };
     let _ = app.emit(EVENT_TRACKING_CHANGED, Some(running.clone()));
+    apply_game_start_action(&app);
     Ok(running)
+}
+
+/// Räumt das Launcher-Fenster beiseite, wenn ein Spiel startet (je nach Einstellung).
+fn apply_game_start_action(app: &AppHandle) {
+    let action = app.state::<SettingsState>().get().on_game_start;
+    let Some(window) = app.get_webview_window("main") else { return };
+    match action {
+        GameStartAction::Keep => {}
+        GameStartAction::Minimize => {
+            let _ = window.minimize();
+        }
+        GameStartAction::Tray => {
+            let _ = window.hide();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, SettingsState>) -> Settings {
+    state.get()
+}
+
+#[tauri::command]
+pub fn set_settings(state: State<'_, SettingsState>, settings: Settings) -> Result<Settings, String> {
+    let mut store = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    store
+        .set(settings)
+        .map_err(|err| format!("Einstellungen konnten nicht gespeichert werden: {err}"))?;
+    Ok(store.get())
+}
+
+/// Ob der Launcher mit dem Betriebssystem startet (Zustand liegt beim Betriebssystem, nicht in settings.json).
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    let result = if enabled { manager.enable() } else { manager.disable() };
+    result.map_err(|err| format!("Autostart konnte nicht geändert werden: {err}"))?;
+    manager.is_enabled().map_err(|err| err.to_string())
 }
 
 #[tauri::command]

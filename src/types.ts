@@ -105,3 +105,13 @@ export interface CatalogEntry {
   assetPattern?: string | null;
   coverUrl?: string | null;
 }
+
+// ---------------------------------------------------------------- Einstellungen
+
+export type GameStartAction = 'keep' | 'minimize' | 'tray';
+
+/** Einstellungen des Launchers (settings.json). */
+export interface Settings {
+  closeToTray: boolean;
+  onGameStart: GameStartAction;
+}

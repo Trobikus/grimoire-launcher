@@ -7,12 +7,13 @@ import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { SkeletonGrid } from './components/Skeleton';
-import { LibraryIcon, StoreIcon } from './components/Icons';
+import { LibraryIcon, SettingsIcon, StoreIcon } from './components/Icons';
 import { Store } from './components/Store';
+import { Settings } from './components/Settings';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
-type Tab = 'library' | 'store';
+type Tab = 'library' | 'store' | 'settings';
 
 function App() {
   const [tab, setTab] = useState<Tab>('library');
@@ -280,6 +281,17 @@ function App() {
           >
             <StoreIcon /> Store
           </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'settings' ? 'nav-btn--active' : ''}`}
+            aria-current={tab === 'settings' ? 'page' : undefined}
+            onClick={() => {
+              setTab('settings');
+              setSelectedId(null);
+            }}
+          >
+            <SettingsIcon /> Einstellungen
+          </button>
         </nav>
 
         <div className="app__status">
@@ -311,6 +323,8 @@ function App() {
       <main className="app__main">
         {!loaded ? (
           <SkeletonGrid label="Bibliothek wird geladen…" />
+        ) : tab === 'settings' ? (
+          <Settings appVersion={appVersion} onError={setError} />
         ) : tab === 'store' ? (
           <Store
             games={games}

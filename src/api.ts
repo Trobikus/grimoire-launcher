@@ -9,6 +9,7 @@ import type {
   InstallProgress,
   ReleaseInfo,
   RunningSession,
+  Settings,
 } from './types';
 
 const IMAGE_FILTER = [{ name: 'Bild', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }];
@@ -32,6 +33,13 @@ export const api = {
   importCoverFromUrl: (url: string) => invoke<string>('import_cover_from_url', { url }),
   /** Ruft den Store-Katalog (eingebaut + remote ergänzt) ab. */
   getCatalog: () => invoke<import('./types').CatalogEntry[]>('get_catalog'),
+
+  // ---------------------------------------------------------------- Einstellungen
+
+  getSettings: () => invoke<Settings>('get_settings'),
+  setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),
+  getAutostart: () => invoke<boolean>('get_autostart'),
+  setAutostart: (enabled: boolean) => invoke<boolean>('set_autostart', { enabled }),
 
   pickExecutable: () => pickFile({ name: 'Programm', extensions: ['exe'] }),
   pickImage: () => pickFile(IMAGE_FILTER[0]),

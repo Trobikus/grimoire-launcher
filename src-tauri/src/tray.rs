@@ -17,6 +17,13 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Versteckt das Hauptfenster (es bleibt über das Tray-Icon erreichbar).
+pub fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+}
+
 /// Legt das Tray-Icon mit Menü an: Linksklick öffnet den Launcher, Rechtsklick zeigt das Menü.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Grimoire Launcher öffnen", true, None::<&str>)?;
