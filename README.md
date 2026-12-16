@@ -52,7 +52,6 @@ npm run build          # tsc + Vite-Production-Build
 Der Launcher bringt einen eingebauten Katalog für die Spiele von Grimoire Interactive mit:
 - **Ashen Crown** (`Trobikus/ashen-crown`): Automatische NSIS-Silent-Installation (`*-setup.exe` mit `/S` und `/D=`), findet die Spiel-EXE und räumt den Installer auf.
 - **Archiv des Vergessens** (`Trobikus/archiv-des-vergessens`): Portable ZIP ohne OS im Dateinamen über Asset-Muster `archiv-des-vergessens.zip`.
-- **Die Chroniken von Azeroth** (`Trobikus/Die-Chroniken-von-Azeroth`): Erscheint im Store mit Status „Noch kein Release“.
 
 Beim ersten Start (leere Bibliothek) öffnet sich direkt der Store-Tab. Ein Klick auf „Installieren“:
 1. legt den Bibliothekseintrag an,
