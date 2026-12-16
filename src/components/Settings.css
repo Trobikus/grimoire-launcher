@@ -49,6 +49,7 @@
 }
 
 .settings__row input[type='checkbox'] {
+  accent-color: var(--accent, #e1c77f);
   width: 18px;
   height: 18px;
   flex: none;
