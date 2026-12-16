@@ -1,16 +1,16 @@
 # CI/CD-Überblick
 
-Alles läuft im privaten Repo `Trobikus/grimoire-launcher`. Veröffentlicht wird über die eigene
-Website (siehe `RELEASE_PROCESS.md`).
+Alles läuft im Repo `Trobikus/grimoire-launcher`. Veröffentlicht wird über GitHub-Releases, die
+Website und der Launcher holen sich die Dateien von dort (siehe `RELEASE_PROCESS.md`).
 
 ## CI (`.github/workflows/ci.yml`)
 
-Bei jedem Push auf `main` und jedem Pull Request, auf Windows:
+Bei jedem Push auf `main` und jedem Pull Request, auf Windows, in zwei parallelen Jobs:
 
-- `npm ci`, TypeScript-Typecheck, Vite-Build
-- `cargo test --locked`
-- `cargo clippy --locked --all-targets -D warnings`
-- Probe-Build der Windows-Installer (NSIS und MSI)
+- **TypeScript und Rust-Prüfungen**: `npm ci`, TypeScript-Typecheck, Vite-Build, `cargo clippy --locked --all-targets -D warnings`, `cargo test --locked`
+- **Windows-Installer bauen**: Probe-Build von NSIS und MSI im Debug-Profil (ohne die langsame Release-Optimierung; der echte Release-Build läuft im Release-Workflow)
+
+Der Rust-Cache wird auch bei roten Läufen gesichert. Der erste Lauf nach einer Änderung an `Cargo.lock` kompiliert die Abhängigkeiten neu und ist deshalb deutlich langsamer.
 
 ## Release (`.github/workflows/release.yml`)
 

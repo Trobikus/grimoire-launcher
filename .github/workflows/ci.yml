@@ -14,11 +14,17 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Weniger Debug-Informationen: schnelleres Kompilieren und Linken unter Windows, kleinerer Cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
 jobs:
-  quality:
-    name: TypeScript, Rust tests and Windows bundle
+  # Zwei parallele Jobs statt einer langen Kette: Prüfungen und Installer-Bau laufen gleichzeitig.
+  checks:
+    name: TypeScript und Rust-Prüfungen
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -39,6 +45,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          # Auch bei roten Läufen den Fortschritt sichern, damit der nächste Lauf nicht von vorn kompiliert.
+          cache-on-failure: true
 
       - name: Install frontend dependencies
         run: npm ci
@@ -49,11 +57,40 @@ jobs:
       - name: Frontend production build
         run: npm run build
 
-      - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-
       - name: Rust clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
+      - name: Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  bundle:
+    name: Windows-Installer bauen
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Debug-Profil: prüft, dass sich NSIS- und MSI-Installer bauen lassen, ohne die langsame
+      # Release-Optimierung (LTO). Der echte Release-Build läuft im Workflow `Release`.
       - name: Build Windows installers
-        run: npm run tauri -- build --bundles nsis,msi
+        run: npm run tauri -- build --debug --bundles nsis,msi
