@@ -36,3 +36,11 @@ export const StoreIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M9 8V6.5a3 3 0 0 1 6 0V8" />
   </Icon>
 );
+
+/** Suche: Lupe. */
+export const SearchIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="M16 16l4.5 4.5" />
+  </Icon>
+);
