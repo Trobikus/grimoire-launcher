@@ -1,0 +1,22 @@
+Copyright (c) 2026 Grimoire Interactive. Alle Rechte vorbehalten.
+Copyright (c) 2026 Grimoire Interactive. All rights reserved.
+
+Der Quellcode in diesem Repository ist zur Einsicht öffentlich, aber nicht frei nutzbar.
+Ohne vorherige schriftliche Genehmigung von Grimoire Interactive ist es nicht erlaubt, den
+Code oder Teile davon zu kopieren, zu verändern, zu veröffentlichen, weiterzugeben,
+zu verkaufen oder in eigenen Projekten zu verwenden. Das Anschauen und Lesen ist erlaubt.
+Der Name "Grimoire", das Logo und die Spiele von Grimoire Interactive sind geschützt.
+
+The source code in this repository is publicly visible for inspection only and is not
+open source. Without prior written permission from Grimoire Interactive you may not copy,
+modify, publish, distribute, sell or use the code or any part of it in your own projects.
+Viewing and reading it is permitted. The name "Grimoire", the logo and the games of
+Grimoire Interactive are protected.
+
+Drittanbieter-Bibliotheken (npm, Rust-Crates) unterliegen ihren eigenen Lizenzen.
+Third-party libraries (npm packages, Rust crates) remain under their own licenses.
+
+Der Launcher-Installer darf von Spielern kostenlos heruntergeladen und zum Spielen der
+Grimoire-Spiele genutzt werden.
+The launcher installer may be downloaded and used free of charge by players to play
+Grimoire Interactive games.
