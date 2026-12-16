@@ -26,3 +26,4 @@ dist-ssr
 .zwork/
 src-tauri/target/
 *.pdb
+src-tauri/tauri.release.conf.json

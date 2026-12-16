@@ -1,88 +1,70 @@
-# Release Process
+# Release-Ablauf
 
-This repository uses a two-stage GitHub Actions pipeline.
+Der Quellcode bleibt im privaten Repo `Trobikus/grimoire-launcher`. Veröffentlicht wird der
+Launcher auf der eigenen Website: Das Release baut alles und legt ein fertiges Website-Paket
+bereit, das du dort hochlädst.
 
-## 1. Continuous integration
+## 1. Einmalige Einrichtung
 
-Every push to `main`, every pull request targeting `main`, and manual
-workflow dispatch runs `.github/workflows/ci.yml`.
+Unter *Settings → Secrets and variables → Actions* im privaten Repo:
 
-Required checks:
-
-- npm dependency installation from the lockfile (`npm ci`)
-- TypeScript typecheck
-- Vite production build
-- Rust tests using the committed Cargo lockfile
-- Windows NSIS and MSI bundle build
-
-A green CI run validates the current source; it does not publish a public release.
-
-## 2. Official releases
-
-A release is published only when a semantic-version tag is pushed:
-
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-Before tagging, update the version consistently in:
-
-- `package.json`
-- `src-tauri/tauri.conf.json`
-- `src-tauri/Cargo.toml`
-
-The release workflow verifies the tag against `tauri.conf.json` and verifies
-that the frontend and Tauri versions match. It then reruns the quality gates,
-builds the Windows NSIS and MSI installers, generates a release manifest and
-SHA-256 checksums, and publishes the assets as a GitHub Release in
-`Trobikus/grimoire-launcher-releases`.
-
-The workflow deliberately does not publish a release if a build, test,
-version check, or required asset validation fails.
-
-## 3. Required GitHub Actions secrets
-
-The private source repository uses these exact repository-secret names:
-
-| Secret name | Purpose | Current integration status |
+| Name | Art | Inhalt |
 | --- | --- | --- |
-| `RELEASES_TOKEN` | Authorizes publishing releases to `Trobikus/grimoire-launcher-releases` | Read by `.github/workflows/release.yml` |
-| `TAURI_SIGNING_PRIVATE_KEY` | Private key for signing Tauri updater artifacts | Read by the release build to sign updater artifacts |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password protecting the Tauri updater private key | Read by the release build to sign updater artifacts |
+| `TAURI_SIGNING_PRIVATE_KEY` | Secret | privater Update-Schlüssel (`grimoire-launcher.key`) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret | Passwort dazu |
+| `UPDATE_BASE_URL` | Variable | Ordner auf der Website, in dem die Dateien liegen: `https://grimoire-interactive.de/launcher` (mit `https://`, ohne Schrägstrich am Ende) |
 
-Create each secret directly in GitHub under:
+Der passende öffentliche Schlüssel steht in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+Geht der private Schlüssel verloren, können installierte Launcher keine Updates mehr annehmen:
+bitte sicher sichern. Niemals Schlüssel einchecken oder im Chat teilen.
 
-`Trobikus/grimoire-launcher` → Settings → Secrets and variables → Actions → Repository secrets.
+## 2. Neue Version veröffentlichen
 
-For `RELEASES_TOKEN`, create a fine-grained personal access token restricted to
-`Trobikus/grimoire-launcher-releases`, with **Contents: Read and write** permission.
+1. Version in `package.json`, `src-tauri/Cargo.toml` und `src-tauri/tauri.conf.json` auf dieselbe Zahl setzen (z. B. `0.2.0`).
+2. Auf `main` mergen, dann `git tag v0.2.0 && git push origin v0.2.0`.
+3. Der Workflow `Release` prüft Tag und Versionen, führt Typecheck, Build und Rust-Tests aus,
+   baut NSIS- und MSI-Installer, signiert die Update-Pakete und erzeugt `latest.json`,
+   `SHA256SUMS.txt` und `release-manifest.json`.
+4. Ergebnis: ein Release im privaten Repo (nur du siehst es) und das Build-Artefakt
+   `website-v0.2.0` in der Actions-Ansicht des Laufs.
+5. Den Inhalt von `website-v0.2.0` in den Website-Ordner (`UPDATE_BASE_URL`) hochladen.
+   `latest.json` muss zuletzt hochgeladen werden, damit Launcher nie auf eine noch fehlende Datei zeigen.
 
-The two `TAURI_SIGNING_*` secrets sign the updater artifacts. The matching
-public key is stored in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
-If the private key is lost, installed launchers can no longer accept updates,
-so keep a secure backup. Never commit secrets, place their values in workflow
-files, or send them in chat.
+## Dateinamen und Download-Link
 
-## 4. Public release repository
+Im Website-Ordner liegen (Beispiel für Version 0.2.0):
 
-The public repository is a distribution endpoint. Release binaries are
-attached to GitHub Releases rather than committed to the Git history.
-The repository's `main` branch remains small and contains distribution
-documentation.
+| Datei | Zweck |
+| --- | --- |
+| `Grimoire-Launcher-Setup.exe` | **fester Name für den Download-Button**, immer die neueste Version |
+| `Grimoire-Launcher_0.2.0_x64-setup.exe` | dieselbe Datei mit Version im Namen (wird vom Selbstupdate genutzt) |
+| `Grimoire-Launcher_0.2.0_x64-setup.exe.sig` | Update-Signatur dazu |
+| `Grimoire-Launcher_0.2.0_x64_en-US.msi` | MSI-Installer (für Firmen-Rollout, optional) |
+| `latest.json` | Update-Beschreibung, wird vom Launcher abgefragt |
+| `SHA256SUMS.txt`, `release-manifest.json` | Prüfsummen und Release-Infos |
 
-Every release also contains `latest.json` and the updater signatures (`*.sig`).
-The launcher checks
-`https://github.com/Trobikus/grimoire-launcher-releases/releases/latest/download/latest.json`
-on start and every 6 hours, offers the update in a banner and installs it only
-if the signature matches the embedded public key. Updates are blocked while a
-game is running or being installed.
+Direkter Download-Link: `https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`.
+Die genauen Namen der versionierten Dateien stehen am Ende jedes Release-Laufs im Log des Schritts
+„Website-Paket zusammenstellen“ und in `release-manifest.json`.
 
-## 5. Signing and trust
+Die Marketingseite `https://grimoire-interactive.de/games` verlinkt für Neuinstallationen auf
+`https://grimoire-interactive.de/launcher/Grimoire-Launcher-Setup.exe`. Der Pfad `/launcher` ist
+frei wählbar; wird er geändert, nur die Variable `UPDATE_BASE_URL` anpassen.
 
-SHA-256 checksums are generated for every published installer. They detect
-accidental corruption but are not a cryptographic publisher signature.
+## 3. Wie das Selbstupdate funktioniert
 
-Updater artifacts are signed with the Tauri updater key. No Windows
-Authenticode certificate is used yet. Add those only as a separate, explicitly
-configured security step. Never store private signing keys in the repository.
+Der Launcher fragt beim Start und alle 6 Stunden `<UPDATE_BASE_URL>/latest.json` ab. Ist die
+Version dort neuer, erscheint oben ein Hinweis mit „Jetzt aktualisieren“. Installiert wird nur,
+wenn die Signatur zum eingebauten öffentlichen Schlüssel passt. Während ein Spiel läuft oder
+installiert wird, ist der Knopf gesperrt.
+
+Die Update-Adresse wird erst im Release-Build eingesetzt (Variable `UPDATE_BASE_URL`). In
+`tauri.conf.json` steht bewusst eine Platzhalteradresse, damit lokale Entwicklungsbuilds nie
+produktive Updates ziehen.
+
+## 4. Vertrauen und Signierung
+
+- Updates sind mit dem Tauri-Updater-Schlüssel signiert.
+- `SHA256SUMS.txt` erkennt beschädigte Downloads, ersetzt aber keine Signatur.
+- Es gibt noch kein Windows-Authenticode-Zertifikat: Beim ersten Start einer frisch geladenen
+  Setup-Datei kann Windows SmartScreen warnen. Das Zertifikat ist ein eigener, kostenpflichtiger Schritt.

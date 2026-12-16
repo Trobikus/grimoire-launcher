@@ -1,39 +1,33 @@
-# CI/CD Overview
+# CI/CD-Überblick
 
-## Repository roles
+Alles läuft im privaten Repo `Trobikus/grimoire-launcher`. Veröffentlicht wird über die eigene
+Website (siehe `RELEASE_PROCESS.md`).
 
-- `Trobikus/grimoire-launcher`: private application source and workflows.
-- `Trobikus/grimoire-launcher-releases`: public release distribution.
+## CI (`.github/workflows/ci.yml`)
 
-## Release contract
+Bei jedem Push auf `main` und jedem Pull Request, auf Windows:
 
-| Event | Checks/build | Publishes |
-| --- | --- | --- |
-| Push to `main` | TypeScript, frontend, Rust tests, Windows bundles | Nothing |
-| Pull request to `main` | TypeScript, frontend, Rust tests, Windows bundles | Nothing |
-| Push tag `vX.Y.Z` | Version validation, all quality gates, Windows installers | Public GitHub Release |
+- `npm ci`, TypeScript-Typecheck, Vite-Build
+- `cargo test --locked`
+- `cargo clippy --locked --all-targets -D warnings`
+- Probe-Build der Windows-Installer (NSIS und MSI)
 
-## Current platform scope
+## Release (`.github/workflows/release.yml`)
 
-The initial pipeline explicitly targets Windows x64 because the current
-launcher configuration and documented installer outputs are Windows NSIS
-and MSI. macOS and Linux release jobs must be added with their own runners,
-packaging validation, and platform-specific acceptance tests before those
-platforms are advertised as supported release targets.
+Bei einem Tag `vMAJOR.MINOR.PATCH`:
 
-## Security boundaries
+- Tag muss zu `package.json`, `Cargo.toml` und `tauri.conf.json` passen
+- Qualitätsprüfungen wie in der CI, dann Build mit signierten Updater-Artefakten
+- Ausgabe: Release im privaten Repo und Build-Artefakt `website-<tag>` für den Upload auf die Website
 
-- Workflow permissions default to read-only.
-- Cross-repository publication uses the `RELEASES_TOKEN` repository secret.
-- Tauri updater signing secrets use the exact names `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the release build signs updater artifacts with them and publishes `latest.json`.
-- No credentials are stored in source control.
-- Release tags must exactly match the application version.
-- Installer checksums and a machine-readable release manifest accompany
-  every published release.
-- A failed release job does not create a public release.
+## Sicherheit
 
-## Not yet implemented
+- Workflow-Rechte: nur der Release-Workflow darf schreiben (`contents: write`), die CI ist read-only.
+- Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; Variable `UPDATE_BASE_URL`.
+- Keine Zugangsdaten im Quellcode.
 
-- Windows Authenticode signing.
-- macOS and Linux release builds.
-- Automated end-to-end installation and upgrade tests.
+## Noch nicht umgesetzt
+
+- Windows-Authenticode-Signierung
+- macOS- und Linux-Builds
+- Automatisierte End-to-End-Tests für Installation und Update

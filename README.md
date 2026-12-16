@@ -29,6 +29,16 @@ npm run tauri build
 Erzeugt das Installationsprogramm unter `src-tauri/target/release/bundle/`
 (NSIS-Setup und MSI für Windows).
 
+## Releases und Selbstupdate
+
+Der Quellcode bleibt in diesem privaten Repo; veröffentlicht wird über die eigene Website.
+Ein Git-Tag `vX.Y.Z` löst den Workflow `Release` aus. Er baut die Windows-Installer, signiert die
+Update-Pakete und liefert den fertigen Website-Ordner als Build-Artefakt `website-vX.Y.Z`, den du
+hochlädst. Der Launcher prüft beim Start und alle 6 Stunden `<UPDATE_BASE_URL>/latest.json` und
+installiert Updates nur bei gültiger Signatur.
+
+Einrichtung (Schlüssel, Variable `UPDATE_BASE_URL`) und Ablauf: [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md).
+
 ## Prüfungen
 
 ```bash
