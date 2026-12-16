@@ -2,6 +2,7 @@ import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
 import type { CatalogEntry, Game, InstallProgress } from '../types';
 import { api, errorMessage } from '../api';
+import { SkeletonGrid } from './Skeleton';
 import { Cover } from './Cover';
 import { formatBytes } from '../format';
 
@@ -110,7 +111,7 @@ export function Store({
       </header>
 
       {loading ? (
-        <p className="muted app__loading">Katalog wird geladen…</p>
+        <SkeletonGrid label="Katalog wird geladen…" />
       ) : (
         <div className="store__grid">
           {catalog.map((entry) => {

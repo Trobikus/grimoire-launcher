@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Game, GameInput, RepoLink } from '../types';
 import { api, errorMessage } from '../api';
@@ -14,6 +15,8 @@ interface GameFormProps {
 type Source = 'local' | 'github';
 
 export function GameForm({ game, onSave, onClose }: GameFormProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
   const [title, setTitle] = useState(game?.title ?? '');
   const [exePath, setExePath] = useState(game?.exePath ?? '');
   const [args, setArgs] = useState(game?.args ?? '');
@@ -86,7 +89,7 @@ export function GameForm({ game, onSave, onClose }: GameFormProps) {
   };
 
   return (
-    <div className="modal" role="dialog" aria-modal="true" aria-label={game ? 'Spiel bearbeiten' : 'Spiel hinzufügen'} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div className="modal" ref={dialogRef} role="dialog" aria-modal="true" aria-label={game ? 'Spiel bearbeiten' : 'Spiel hinzufügen'} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       <form className="modal__panel" onSubmit={submit}>
         <header className="modal__head">
           <h2>{game ? 'Spiel bearbeiten' : 'Spiel hinzufügen'}</h2>
