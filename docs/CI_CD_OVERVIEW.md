@@ -14,16 +14,16 @@ Bei jedem Push auf `main` und jedem Pull Request, auf Windows:
 
 ## Release (`.github/workflows/release.yml`)
 
-Bei einem Tag `vMAJOR.MINOR.PATCH`:
+Automatisch, sobald `src-tauri/tauri.conf.json` auf `main` geändert wird (oder manuell per *Run workflow*):
 
-- Tag muss zu `package.json`, `Cargo.toml` und `tauri.conf.json` passen
+- `package.json`, `Cargo.toml` und `tauri.conf.json` müssen dieselbe Version haben; existiert das Tag `v<version>` schon, endet der Lauf ohne Veröffentlichung
 - Qualitätsprüfungen wie in der CI, dann Build mit signierten Updater-Artefakten
-- Ausgabe: Release im privaten Repo und Build-Artefakt `website-<tag>` für den Upload auf die Website
+- Ausgabe: Tag und Release im privaten Repo und Build-Artefakt `website-<tag>` für die Website
 
 ## Sicherheit
 
 - Workflow-Rechte: nur der Release-Workflow darf schreiben (`contents: write`), die CI ist read-only.
-- Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; Variable `UPDATE_BASE_URL`.
+- Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; optionale Variable `UPDATE_BASE_URL` (Standard `https://grimoire-interactive.de/launcher`).
 - Keine Zugangsdaten im Quellcode.
 
 ## Noch nicht umgesetzt
