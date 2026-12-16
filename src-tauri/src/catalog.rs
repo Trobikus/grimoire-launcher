@@ -1,7 +1,7 @@
 //! Katalog verfügbarer Spiele für den Store-Tab im Launcher.
 //!
-//! Enthält einen fest integrierten Startkatalog (Ashen Crown, Archiv des Vergessens,
-//! Die Chroniken von Azeroth) und lädt optional zur Laufzeit eine `catalog.json` aus
+//! Enthält einen fest integrierten Startkatalog (Ashen Crown, Archiv des Vergessens)
+//! und lädt optional zur Laufzeit eine `catalog.json` aus
 //! dem Repository `Trobikus/launcher-catalog` nach. Bei Netzwerkproblemen oder Fehlern
 //! fällt der Launcher geräuschlos auf den eingebauten Katalog zurück.
 
@@ -26,7 +26,7 @@ pub struct CatalogEntry {
     pub cover_url: Option<String>,
 }
 
-/// Fest eingebauter Startkatalog der drei Kernspiele von Trobikus.
+/// Fest eingebauter Startkatalog der Spiele von Grimoire Interactive.
 pub fn builtin_catalog() -> Vec<CatalogEntry> {
     vec![
         CatalogEntry {
@@ -44,14 +44,6 @@ pub fn builtin_catalog() -> Vec<CatalogEntry> {
             description: "Ein atmosphärisches, hybrides Idle-RPG, das Erinnerung, Vergessen und Zeit in den Mittelpunkt stellt.".into(),
             asset_pattern: Some("archiv-des-vergessens.zip".into()),
             cover_url: Some("https://raw.githubusercontent.com/Trobikus/archiv-des-vergessens/main/public/banner.png".into()),
-        },
-        CatalogEntry {
-            owner: "Trobikus".into(),
-            name: "Die-Chroniken-von-Azeroth".into(),
-            title: "Die Chroniken von Azeroth".into(),
-            description: "Inkrementelles Fantasy-RPG im Stil von World of Warcraft. Ein Held, drei Zonen, Handwerk und Beute.".into(),
-            asset_pattern: None,
-            cover_url: Some("https://raw.githubusercontent.com/Trobikus/Die-Chroniken-von-Azeroth/main/docs/01-hauptmenue.png".into()),
         },
     ]
 }
@@ -109,13 +101,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_builtin_catalog_has_three_games() {
+    fn test_builtin_catalog_has_two_games() {
         let catalog = builtin_catalog();
-        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.len(), 2);
         assert_eq!(catalog[0].name, "ashen-crown");
         assert_eq!(catalog[1].name, "archiv-des-vergessens");
         assert_eq!(catalog[1].asset_pattern.as_deref(), Some("archiv-des-vergessens.zip"));
-        assert_eq!(catalog[2].name, "Die-Chroniken-von-Azeroth");
     }
 
     #[test]
@@ -141,10 +132,10 @@ mod tests {
         ];
 
         let merged = merge_catalogs(builtin, remote);
-        assert_eq!(merged.len(), 4);
+        assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].title, "Ashen Crown Remastered");
         assert_eq!(merged[0].description, "Updated description");
         assert_eq!(merged[0].asset_pattern.as_deref(), Some("ashen-crown-setup.exe"));
-        assert_eq!(merged[3].name, "new-adventure");
+        assert_eq!(merged[2].name, "new-adventure");
     }
 }
