@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{github, model::RepoLink};
 
@@ -86,9 +86,17 @@ fn run_install(app: &AppHandle, state: &crate::commands::SharedState, game_id: &
 
     // Erst vollständig herunterladen und prüfen – die alte Installation bleibt dabei
     // unangetastet, damit ein abgebrochenes oder beschädigtes Update nichts kaputt macht.
+    let custom_root = app
+        .state::<crate::settings::SettingsState>()
+        .get()
+        .install_dir
+        .map(PathBuf::from);
     let (download_dir, install_dir) = {
         let st = crate::commands::lock(state);
-        (download_dir(&st.store.games_dir, game_id), st.store.install_dir(game_id))
+        (
+            download_dir(&st.store.games_dir, game_id),
+            st.store.install_dir_for(game_id, custom_root.as_deref()),
+        )
     };
     let downloaded = download(app, game_id, &asset, &download_dir)?;
 
@@ -122,6 +130,7 @@ fn run_install(app: &AppHandle, state: &crate::commands::SharedState, game_id: &
             tag: release.tag.clone(),
             asset_name: asset.name.clone(),
             installed_at: crate::timeutil::format_iso(crate::timeutil::now_ms()),
+            dir: Some(install_dir.to_string_lossy().to_string()),
         });
         st.store.save().map_err(|e| format!("Bibliothek konnte nicht gespeichert werden: {e}"))?;
     }

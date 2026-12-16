@@ -91,6 +91,10 @@ pub struct InstallInfo {
     pub tag: String,
     pub asset_name: String,
     pub installed_at: String,
+    /// Ordner, in dem das Spiel installiert wurde. Fehlt bei älteren Installationen
+    /// (dann gilt der Standardordner `games/<id>/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
 }
 
 /// Sitzung, die aktuell überwacht wird. Wird beim Start persistiert, damit ein

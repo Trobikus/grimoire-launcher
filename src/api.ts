@@ -41,6 +41,11 @@ export const api = {
   getAutostart: () => invoke<boolean>('get_autostart'),
   setAutostart: (enabled: boolean) => invoke<boolean>('set_autostart', { enabled }),
 
+  /** Ordner-Auswahldialog; liefert null bei Abbruch. */
+  pickFolder: async (): Promise<string | null> => {
+    const selected = await open({ multiple: false, directory: true });
+    return typeof selected === 'string' && selected.length > 0 ? selected : null;
+  },
   pickExecutable: () => pickFile({ name: 'Programm', extensions: ['exe'] }),
   pickImage: () => pickFile(IMAGE_FILTER[0]),
 
