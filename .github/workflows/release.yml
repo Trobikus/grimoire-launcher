@@ -111,7 +111,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
-        run: npm run tauri -- build --bundles nsis,msi --config "$env:GITHUB_WORKSPACE/src-tauri/tauri.release.conf.json"
+        run: |
+          # Das Secret wurde unter Windows evtl. mit UTF-8-BOM oder Zeilenumbruch gespeichert.
+          # Beides macht den Schlüssel ungültig, daher hier bereinigen (nur im Prozess, ohne Ausgabe).
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim([char]0xFEFF).Trim()
+          if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim([char]0xFEFF).Trim("`r", "`n")
+          }
+          npm run tauri -- build --bundles nsis,msi --config "$env:GITHUB_WORKSPACE/src-tauri/tauri.release.conf.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Prepare release assets and checksums
         shell: pwsh
