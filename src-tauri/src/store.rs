@@ -379,10 +379,15 @@ fn normalize(lib: Library) -> Library {
     }
 }
 
+/// Eindeutige Spiel-ID. Der Zähler verhindert Doppelungen, wenn zwei Spiele in
+/// derselben Millisekunde angelegt werden (sonst träfe `game_mut` das falsche Spiel).
 fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let ms = now_ms() as u64;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let salt = std::process::id() as u64 ^ ms.rotate_left(17);
-    format!("g_{ms:x}_{salt:x}")
+    format!("g_{ms:x}_{salt:x}_{seq:x}")
 }
 
 /// FNV-1a 64-Bit als inhaltsbasierter Hash für Deckbilder.
@@ -601,6 +606,12 @@ mod tests {
         assert!(store.import_cover(bad.to_str().unwrap()).is_err());
         assert!(store.import_cover(src_dir.join("fehlt.png").to_str().unwrap()).is_err());
         cleanup(&dir);
+    }
+
+    #[test]
+    fn game_ids_are_unique_even_within_one_millisecond() {
+        let ids: std::collections::HashSet<String> = (0..1000).map(|_| new_id()).collect();
+        assert_eq!(ids.len(), 1000);
     }
 
     #[test]
