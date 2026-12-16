@@ -160,6 +160,14 @@ function App() {
     }
   };
 
+  const handlePlayId = async (id: string) => {
+    try {
+      await api.launchGame(id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
   const handleRemove = async () => {
     if (!selected) return;
     try {
@@ -349,6 +357,7 @@ function App() {
             running={tracking}
             latestTags={latestTags}
             onOpen={setSelectedId}
+            onPlay={handlePlayId}
             onAdd={() => setEditing({ mode: 'add' })}
           />
         )}
