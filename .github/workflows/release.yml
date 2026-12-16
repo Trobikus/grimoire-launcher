@@ -1,51 +1,69 @@
 name: Release
 
-# Ein Git-Tag wie `v0.2.0` baut den Launcher für Windows, signiert die Update-Pakete und
-# legt Installer, Prüfsummen und latest.json als Release in diesem (privaten) Repo ab.
-# Zusätzlich entsteht das Build-Artefakt `website-<tag>`: genau der Ordnerinhalt, der auf
-# die Website hochgeladen wird (Installer, latest.json, Signaturen).
+# Vollautomatisch: Wird die Version in `src-tauri/tauri.conf.json` auf `main` erhöht, baut dieser
+# Workflow den Launcher für Windows, signiert die Update-Pakete, setzt das Git-Tag `vX.Y.Z` und
+# legt Installer, Prüfsummen und latest.json als Release ab. Gibt es das Tag schon, passiert nichts.
+# Zusätzlich entsteht das Build-Artefakt `website-<tag>` (Installer, latest.json, Signaturen).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths:
+      - 'src-tauri/tauri.conf.json'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
+env:
+  # Ordner, aus dem der Launcher seine Updates lädt. Die Actions-Variable UPDATE_BASE_URL überschreibt den Standard.
+  UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL || 'https://grimoire-interactive.de/launcher' }}
+
 jobs:
+  check:
+    name: Version prüfen
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version lesen und Tag prüfen
+        id: v
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          cargo=$(grep -m1 '^version' src-tauri/Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          if ! echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::Die Version '$version' ist keine gültige Version (MAJOR.MINOR.PATCH)."; exit 1
+          fi
+          if [ "$version" != "$pkg" ] || [ "$version" != "$cargo" ]; then
+            echo "::error::Versionen weichen ab: tauri.conf.json=$version, package.json=$pkg, Cargo.toml=$cargo. Bitte alle drei gleich setzen."; exit 1
+          fi
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag $tag existiert schon, es wird nichts veröffentlicht."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
     name: Windows-Installer bauen und Website-Paket erstellen
+    needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
-      - name: Validate release tag and project version
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
-            throw "Release tag must use semantic versioning: vMAJOR.MINOR.PATCH"
-          }
-          $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
-          $cargo = Get-Content "src-tauri/Cargo.toml" -Raw
-          $cargoVersionMatch = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"')
-          if (-not $cargoVersionMatch.Success) {
-            throw "Could not read the Cargo package version"
-          }
-          $cargoVersion = $cargoVersionMatch.Groups[1].Value
-          $expected = "v$($config.version)"
-          if ($tag -ne $expected) {
-            throw "Tag $tag does not match tauri.conf.json version $expected"
-          }
-          if ($package.version -ne $config.version -or $cargoVersion -ne $config.version) {
-            throw "package.json, Cargo.toml and tauri.conf.json versions must match"
-          }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -76,12 +94,10 @@ jobs:
 
       - name: Update-Adresse der Website prüfen und Release-Konfiguration erzeugen
         shell: pwsh
-        env:
-          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
         run: |
           $base = "$env:UPDATE_BASE_URL".Trim().TrimEnd("/")
           if ($base -notmatch '^https://') {
-            throw "Die Actions-Variable UPDATE_BASE_URL fehlt oder beginnt nicht mit https:// (z. B. https://grimoire-interactive.de/launcher)."
+            throw "UPDATE_BASE_URL beginnt nicht mit https:// (z. B. https://grimoire-interactive.de/launcher)."
           }
           $conf = [ordered]@{
             '$schema' = "https://schema.tauri.app/config/2"
@@ -99,8 +115,6 @@ jobs:
 
       - name: Prepare release assets and checksums
         shell: pwsh
-        env:
-          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
         run: |
           $bundle = "src-tauri/target/release/bundle"
           $assets = Get-ChildItem -Path $bundle -Recurse -File |
@@ -127,11 +141,11 @@ jobs:
           if (-not (Test-Path $setupSig)) {
             throw "Updater signature for $($setup.Name) was not produced (TAURI_SIGNING_PRIVATE_KEY missing?)"
           }
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = "${{ needs.check.outputs.tag }}".TrimStart("v")
           $baseUrl = "$env:UPDATE_BASE_URL".Trim().TrimEnd("/")
           $latest = [ordered]@{
             version = $version
-            notes = "Grimoire Launcher ${{ github.ref_name }}"
+            notes = "Grimoire Launcher ${{ needs.check.outputs.tag }}"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
@@ -144,8 +158,8 @@ jobs:
 
           $manifest = [ordered]@{
             product = "Grimoire Launcher"
-            version = "${{ github.ref_name }}"
-            tag = "${{ github.ref_name }}"
+            version = "${{ needs.check.outputs.tag }}"
+            tag = "${{ needs.check.outputs.tag }}"
             source_repository = "${{ github.repository }}"
             source_commit = "${{ github.sha }}"
             platform = "windows-x64"
@@ -163,8 +177,6 @@ jobs:
       # Ordner `website/` = genau das, was auf die Website hochgeladen wird.
       - name: Website-Paket zusammenstellen
         shell: pwsh
-        env:
-          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
         run: |
           New-Item -ItemType Directory -Force -Path "website" | Out-Null
           Copy-Item "release-assets/*" "website/" -Exclude "*.msi.sig"
@@ -177,7 +189,7 @@ jobs:
       - name: Website-Paket als Build-Artefakt speichern
         uses: actions/upload-artifact@v4
         with:
-          name: website-${{ github.ref_name }}
+          name: website-${{ needs.check.outputs.tag }}
           path: website/*
           if-no-files-found: error
           retention-days: 90
@@ -185,8 +197,9 @@ jobs:
       - name: Release im privaten Repo anlegen
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Grimoire Launcher ${{ github.ref_name }}
+          tag_name: ${{ needs.check.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Grimoire Launcher ${{ needs.check.outputs.tag }}
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
