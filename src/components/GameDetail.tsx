@@ -78,6 +78,9 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
 
   return (
     <section className="detail">
+      <div className="detail__banner" aria-hidden="true">
+        <Cover game={game} className="detail__banner-img" />
+      </div>
       <button type="button" className="detail__back" onClick={onBack}>
         ← Zur Bibliothek
       </button>
@@ -185,7 +188,7 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
           </div>
 
           <div className="stats">
-            <div className="stat stat--wide">
+            <div className="stat stat--hero">
               <div className="stat__label">Gesamtspielzeit</div>
               <div className="stat__value stat__value--big">{formatPlaytimeLong(game.stats.totalSeconds)}</div>
             </div>
@@ -199,12 +202,12 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
               <div className="stat__value">{formatDateTime(game.stats.firstPlayedAt)}</div>
               <div className="stat__sub">{game.stats.firstPlayedAt ? formatDaysAgo(game.stats.firstPlayedAt, new Date(now)) : 'Noch nie gestartet'}</div>
             </div>
-            <div className="stat stat--wide">
+            <div className="stat">
               <div className="stat__label">Sitzungen</div>
               <div className="stat__value">{game.stats.sessions}</div>
             </div>
             {installed && (
-              <div className="stat stat--wide">
+              <div className="stat">
                 <div className="stat__label">Installierte Version</div>
                 <div className="stat__value">{installed.tag}</div>
                 <div className="stat__sub">{formatDateTime(installed.installedAt)}</div>
