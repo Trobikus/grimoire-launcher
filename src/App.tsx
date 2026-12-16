@@ -6,6 +6,7 @@ import { formatPlaytime } from './format';
 import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
+import { SkeletonGrid } from './components/Skeleton';
 import { Store } from './components/Store';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
@@ -297,7 +298,7 @@ function App() {
 
       <main className="app__main">
         {!loaded ? (
-          <p className="muted app__loading">Bibliothek wird geladen…</p>
+          <SkeletonGrid label="Bibliothek wird geladen…" />
         ) : tab === 'store' ? (
           <Store
             games={games}
