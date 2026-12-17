@@ -261,7 +261,7 @@ function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand__mark">G</div>
+          <img className="brand__mark" src="/favicon.svg" alt="" width={44} height={44} />
           <div className="brand__text">
             <div className="brand__studio">Grimoire Interactive</div>
             <div className="brand__name">

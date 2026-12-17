@@ -146,8 +146,8 @@ scripts/                  Hilfsmittel: Icon erzeugen, Screenshot/UI-Probe
 ## Icon ändern
 
 ```bash
-python scripts/make_icon.py src-tauri/icons/icon-source.png
-npx tauri icon src-tauri/icons/icon-source.png
+# Quelle: https://grimoire-interactive.de/favicon.svg (public/favicon.svg), als 1024x1024 PNG rendern
+npx tauri icon pfad/zu/icon-1024.png
 ```
 
 ## Lizenz
