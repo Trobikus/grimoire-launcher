@@ -5,12 +5,12 @@
     {
       "id": "grimoire-interactive",
       "name": "Grimoire Interactive",
-      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens"]
+      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2"]
     }
   ],
   "revoked": { "keys": [], "packages": [] },
   "legacyUnsigned": {
-    "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens"],
+    "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2"],
     "validUntil": 1814313600
   }
 }
