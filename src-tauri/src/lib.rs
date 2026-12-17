@@ -1,5 +1,6 @@
 //! Grimoire Launcher – Einstiegspunkt der Tauri-Anwendung.
 
+mod archive;
 mod catalog;
 mod commands;
 mod github;
@@ -55,6 +56,24 @@ pub fn run() {
             let store = store::Store::open(&data_dir)
                 .map_err(|err| format!("Bibliothek konnte nicht geladen werden ({}): {err}", data_dir.display()))?;
             eprintln!("[launcher] Datenverzeichnis: {}", data_dir.display());
+
+            // Unterbrochene Installationen (Absturz/Stromausfall) zurückrollen und Staging-Reste löschen.
+            {
+                let mut roots = vec![store.games_dir.clone()];
+                if let Some(custom) = app.state::<settings::SettingsState>().get().install_dir {
+                    roots.push(custom.into());
+                }
+                for game in &store.library.games {
+                    if let Some(parent) = game.install.as_ref().and_then(|i| i.dir.as_deref()).and_then(|d| std::path::Path::new(d).parent()) {
+                        roots.push(parent.to_path_buf());
+                    }
+                }
+                roots.sort();
+                roots.dedup();
+                for root in roots {
+                    install::recover_interrupted(&root);
+                }
+            }
 
             let state: SharedState = Arc::new(std::sync::Mutex::new(AppState {
                 store,
