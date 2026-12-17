@@ -446,11 +446,11 @@ mod tests {
     #[test]
     fn pattern_filter_applies_junk_exclusion() {
         let assets = vec![
-            asset("archiv-des-vergessens.zip.sig"),
-            asset("archiv-des-vergessens.zip"),
+            asset("archiv-des-vergessens-2.zip.sig"),
+            asset("archiv-des-vergessens-2.zip"),
         ];
-        let picked = select_asset(&assets, Some("archiv-des-vergessens.zip"), OsKind::Windows).unwrap();
-        assert_eq!(picked.name, "archiv-des-vergessens.zip");
+        let picked = select_asset(&assets, Some("archiv-des-vergessens-2.zip"), OsKind::Windows).unwrap();
+        assert_eq!(picked.name, "archiv-des-vergessens-2.zip");
     }
 
     /// Live-Check gegen die echte API (manuell: `cargo test -- --ignored`).
@@ -466,10 +466,10 @@ mod tests {
     #[test]
     #[ignore]
     fn live_fetch_archiv_des_vergessens() {
-        let info = fetch_latest("Trobikus", "archiv-des-vergessens", Some("archiv-des-vergessens.zip"), false).expect("live fetch works");
+        let info = fetch_latest("Trobikus", "archiv-des-vergessens-2", Some("archiv-des-vergessens-2.zip"), false).expect("live fetch works");
         assert!(!info.tag.is_empty());
         let asset = info.asset.expect("asset selected");
-        assert_eq!(asset.name, "archiv-des-vergessens.zip");
+        assert_eq!(asset.name, "archiv-des-vergessens-2.zip");
     }
 
     /// Live-Check gegen die echte API (manuell: `cargo test -- --ignored`).

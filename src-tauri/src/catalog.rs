@@ -40,11 +40,11 @@ pub fn builtin_catalog() -> Vec<CatalogEntry> {
         },
         CatalogEntry {
             owner: "Trobikus".into(),
-            name: "archiv-des-vergessens".into(),
+            name: "archiv-des-vergessens-2".into(),
             title: "Archiv des Vergessens".into(),
             description: "Ein atmosphärisches, hybrides Idle-RPG, das Erinnerung, Vergessen und Zeit in den Mittelpunkt stellt.".into(),
-            asset_pattern: Some("archiv-des-vergessens.zip".into()),
-            cover_url: Some("https://raw.githubusercontent.com/Trobikus/archiv-des-vergessens/main/public/banner.png".into()),
+            asset_pattern: Some("archiv-des-vergessens-2.zip".into()),
+            cover_url: Some("https://raw.githubusercontent.com/Trobikus/archiv-des-vergessens-2/main/docs/assets/banner.png".into()),
         },
     ]
 }
@@ -311,10 +311,10 @@ mod tests {
         let catalog = builtin_catalog();
         assert_eq!(catalog.len(), 2);
         assert_eq!(catalog[0].name, "ashen-crown");
-        assert_eq!(catalog[1].name, "archiv-des-vergessens");
+        assert_eq!(catalog[1].name, "archiv-des-vergessens-2");
         assert_eq!(
             catalog[1].asset_pattern.as_deref(),
-            Some("archiv-des-vergessens.zip")
+            Some("archiv-des-vergessens-2.zip")
         );
     }
 
