@@ -314,7 +314,10 @@ pub fn extract_zip(
         let mut entry = zip
             .by_index(index)
             .map_err(|e| format!("ZIP-Eintrag beschädigt: {e}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|_| "Archiv abgelehnt: Eintragsname ist kein gültiges UTF-8.".to_string())?
+            .to_string();
         let mode = entry.unix_mode();
         if let Some(mode) = mode {
             // S_IFMT: nur reguläre Dateien und Ordner (0 = unbekannt) erlaubt.

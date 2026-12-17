@@ -189,14 +189,23 @@ fn fetch_manifest(asset: &github::AssetInfo) -> Result<Vec<u8>, String> {
     const MAX: usize = 64 * 1024;
     fn allowed(url: &reqwest::Url) -> bool {
         url.scheme() == "https"
-            && url
-                .host_str()
-                .is_some_and(|h| h == "github.com" || h.ends_with(".github.com") || h.ends_with(".githubusercontent.com"))
+            && url.host_str().is_some_and(|h| {
+                h == "github.com"
+                    || h.ends_with(".github.com")
+                    || h.ends_with(".githubusercontent.com")
+            })
     }
     let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() > 5 || !allowed(attempt.url()) { attempt.stop() } else { attempt.follow() }
+        if attempt.previous().len() > 5 || !allowed(attempt.url()) {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
     });
-    let url: reqwest::Url = asset.url.parse().map_err(|_| "Manifest-URL ungültig.".to_string())?;
+    let url: reqwest::Url = asset
+        .url
+        .parse()
+        .map_err(|_| "Manifest-URL ungültig.".to_string())?;
     if !allowed(&url) {
         return Err("Manifest-URL ist kein vertrauenswürdiger GitHub-Host.".into());
     }
@@ -206,12 +215,21 @@ fn fetch_manifest(asset: &github::AssetInfo) -> Result<Vec<u8>, String> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("HTTP-Client konnte nicht gestartet werden: {e}"))?;
-    let response = client.get(url).send().map_err(|e| format!("Signaturdatei nicht abrufbar: {e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("Signaturdatei nicht abrufbar: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!("Signaturdatei nicht abrufbar: Server antwortete mit {}", response.status()));
+        return Err(format!(
+            "Signaturdatei nicht abrufbar: Server antwortete mit {}",
+            response.status()
+        ));
     }
     let mut bytes = Vec::new();
-    response.take(MAX as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("Signaturdatei nicht lesbar: {e}"))?;
+    response
+        .take(MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Signaturdatei nicht lesbar: {e}"))?;
     if bytes.len() > MAX {
         return Err("Signaturdatei ist unplausibel groß.".into());
     }
@@ -227,16 +245,33 @@ fn platform_name() -> &'static str {
 }
 
 /// Zentrale Vertrauensentscheidung für ein heruntergeladenes Paket (siehe `trust::TrustManager`).
-fn verify_trust(repo: &RepoLink, asset: &github::AssetInfo, manifest: Option<&github::AssetInfo>, file: &Path) -> Result<(), String> {
+fn verify_trust(
+    repo: &RepoLink,
+    asset: &github::AssetInfo,
+    manifest: Option<&github::AssetInfo>,
+    file: &Path,
+) -> Result<(), String> {
     let trust = crate::trust::TrustManager::builtin();
     let now = crate::timeutil::now_ms() / 1000;
     match manifest {
         Some(m) => {
             let bytes = fetch_manifest(m)?;
-            let ctx = crate::trust::PackageContext { owner: &repo.owner, name: &repo.name, asset_name: &asset.name, platform: platform_name(), now };
-            trust.verify_package(&bytes, file, &ctx).map(|_| ()).map_err(|e| e.to_string())
+            let ctx = crate::trust::PackageContext {
+                owner: &repo.owner,
+                name: &repo.name,
+                asset_name: &asset.name,
+                platform: platform_name(),
+                now,
+            };
+            trust
+                .verify_package(&bytes, file, &ctx)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         }
-        None => trust.decide_unsigned(&repo.owner, &repo.name, now).map(|_| ()).map_err(|e| e.to_string()),
+        None => trust
+            .decide_unsigned(&repo.owner, &repo.name, now)
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
     }
 }
 

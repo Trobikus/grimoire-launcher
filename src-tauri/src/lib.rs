@@ -6,6 +6,7 @@ mod commands;
 mod github;
 mod install;
 mod model;
+mod netguard;
 mod process;
 mod settings;
 mod store;
@@ -89,7 +90,7 @@ pub fn run() {
                 let mut st = commands::lock(&state);
                 let persisted = st.store.library.running.clone();
                 let AppState { tracker, children, .. } = &mut *st;
-                let outcome = tracker.restore(persisted, timeutil::now_ms(), |pid| commands::is_alive(children, pid));
+                let outcome = tracker.restore(persisted, timeutil::now_ms(), |pid, start| commands::is_alive(children, pid, start));
                 drop(st);
                 commands::handle_outcome(app.handle(), &state, outcome);
             }
@@ -122,6 +123,7 @@ pub fn run() {
             commands::update_game,
             commands::remove_game,
             commands::launch_game,
+            commands::stop_game,
             commands::import_cover,
             commands::import_cover_from_url,
             commands::get_catalog,

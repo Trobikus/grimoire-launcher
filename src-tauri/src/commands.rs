@@ -51,10 +51,17 @@ pub fn tracking_payload(state: &AppState) -> Option<RunningSession> {
 
 /// Läuft der Prozess mit der PID noch? Bevorzugt über den gehaltenen Handle,
 /// sonst (nach Launcher-Neustart) über die Prozessliste.
-pub fn is_alive(children: &mut HashMap<u32, Child>, pid: u32) -> bool {
+pub fn is_alive(children: &mut HashMap<u32, Child>, pid: u32, process_start: Option<u64>) -> bool {
     match children.get_mut(&pid) {
         Some(child) => child.try_wait().map(|status| status.is_none()).unwrap_or(false),
-        None => process::pid_alive(pid),
+        None => match process::probe(pid, process_start) {
+            process::ProcessState::Running => true,
+            process::ProcessState::Exited => false,
+            process::ProcessState::StaleReference => {
+                eprintln!("[process] PID {pid} gehört nicht mehr dem gestarteten Spiel (PID wiederverwendet) – Sitzung wird beendet.");
+                false
+            }
+        },
     }
 }
 
@@ -91,7 +98,7 @@ pub fn run_tick(app: &AppHandle, state: &SharedState) {
     let outcome = {
         let mut st = lock(state);
         let AppState { tracker, children, .. } = &mut *st;
-        let outcome = tracker.tick(now, |pid| is_alive(children, pid));
+        let outcome = tracker.tick(now, |pid, start| is_alive(children, pid, start));
         reap_exited(children);
         outcome
     };
@@ -172,6 +179,12 @@ pub fn update_game(app: AppHandle, state: State<'_, SharedState>, id: String, pa
 pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, id: String) -> Result<(), String> {
     {
         let mut st = lock(state.inner());
+        if st.tracker.active().is_some_and(|a| a.game_id == id) {
+            return Err("Das Spiel läuft gerade und kann nicht entfernt werden. Beende es zuerst.".into());
+        }
+        if st.installing.contains(&id) {
+            return Err("Das Spiel wird gerade installiert und kann nicht entfernt werden.".into());
+        }
         let removed = st.store.remove_game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
         st.tracker.cancel(&id);
         st.store.delete_cover_if_unused(removed.cover_path.as_deref());
@@ -210,14 +223,31 @@ pub fn launch_game(app: AppHandle, state: State<'_, SharedState>, id: String) ->
             .tracker
             .begin(id, pid, timeutil::now_ms())
             .map_err(|_| "Es wird bereits ein Spiel gespielt – schließe es zuerst.".to_string())?;
-        let running = active.to_persisted();
+        let _ = active;
+        st.tracker.set_process_start(process::process_start_time(pid));
+        let running = tracking_payload(&st).expect("Sitzung wurde soeben begonnen");
         st.store.library.running = Some(running.clone());
-        st.store.save().map_err(|err| format!("Sitzung konnte nicht gespeichert werden: {err}"))?;
+        // Das Spiel läuft bereits. Ein Speicherfehler darf es nicht als „nicht gestartet“ melden;
+        // die Sitzung wird im Speicher weiter gemessen und beim nächsten erfolgreichen Speichern persistiert.
+        if let Err(err) = st.store.save() {
+            eprintln!("[tracker] Sitzung konnte nicht gespeichert werden (Messung läuft weiter): {err}");
+        }
         running
     };
     let _ = app.emit(EVENT_TRACKING_CHANGED, Some(running.clone()));
     apply_game_start_action(&app);
     Ok(running)
+}
+
+/// Bittet ein laufendes Spiel kontrolliert, sich zu beenden (kein hartes Beenden).
+#[tauri::command]
+pub fn stop_game(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+    let (pid, start) = {
+        let st = lock(state.inner());
+        let active = st.tracker.active().filter(|a| a.game_id == id).ok_or("Dieses Spiel läuft nicht.")?;
+        (active.pid, active.process_start)
+    };
+    process::request_close(pid, start)
 }
 
 /// Räumt das Launcher-Fenster beiseite, wenn ein Spiel startet (je nach Einstellung).
@@ -273,7 +303,9 @@ pub fn import_cover(state: State<'_, SharedState>, path: String) -> Result<Strin
 
 #[tauri::command]
 pub fn import_cover_from_url(state: State<'_, SharedState>, url: String) -> Result<String, String> {
-    lock(state.inner()).store.import_cover_from_url(&url)
+    // Netzwerk außerhalb der Sperre: ein langsamer Server darf die Spielzeit-Messung nicht blockieren.
+    let (bytes, _ext) = crate::netguard::fetch_image(&url, crate::netguard::GuardPolicy::STRICT)?;
+    lock(state.inner()).store.import_cover_bytes(&bytes)
 }
 
 #[tauri::command]
@@ -352,14 +384,14 @@ mod tests {
         let child = process::spawn_game(r"C:\Windows\System32\cmd.exe", "/c ping -n 3 127.0.0.1 > NUL", r"C:\Windows").expect("cmd starts");
         let pid = child.id();
         let mut children = HashMap::from([(pid, child)]);
-        assert!(is_alive(&mut children, pid), "process should be alive right after spawn");
+        assert!(is_alive(&mut children, pid, None), "process should be alive right after spawn");
         assert!(process::pid_alive(pid), "pid should be visible in process list");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while is_alive(&mut children, pid) && std::time::Instant::now() < deadline {
+        while is_alive(&mut children, pid, None) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        assert!(!is_alive(&mut children, pid), "process should have exited");
+        assert!(!is_alive(&mut children, pid, None), "process should have exited");
 
         // Ohne Handle (nach Launcher-Neustart) muss die PID ebenfalls als beendet gelten.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

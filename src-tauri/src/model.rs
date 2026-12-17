@@ -106,6 +106,10 @@ pub struct RunningSession {
     pub pid: u32,
     pub start: String,
     pub last_seen: String,
+    /// Startzeit des Spielprozesses (plattformabhängige Einheit). Zusammen mit der PID erkennt sie,
+    /// ob eine gespeicherte PID inzwischen einem fremden Prozess gehört. Fehlt bei älteren Sitzungen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

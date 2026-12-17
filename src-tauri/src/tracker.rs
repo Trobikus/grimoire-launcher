@@ -18,6 +18,8 @@ pub struct ActiveSession {
     pub pid: u32,
     pub start_ms: i64,
     pub last_seen_ms: i64,
+    /// Prozess-Startzeit zur Identitätsprüfung (siehe `RunningSession::process_start`).
+    pub process_start: Option<u64>,
 }
 
 impl ActiveSession {
@@ -27,6 +29,7 @@ impl ActiveSession {
             pid: self.pid,
             start: format_iso(self.start_ms),
             last_seen: format_iso(self.last_seen_ms),
+            process_start: self.process_start,
         }
     }
 
@@ -36,6 +39,7 @@ impl ActiveSession {
             pid: p.pid,
             start_ms: parse_iso_ms(&p.start)?,
             last_seen_ms: parse_iso_ms(&p.last_seen)?,
+            process_start: p.process_start,
         })
     }
 }
@@ -86,17 +90,25 @@ impl Tracker {
             pid,
             start_ms: now_ms,
             last_seen_ms: now_ms,
+            process_start: None,
         };
         self.active = Some(session.clone());
         Ok(session)
     }
 
-    /// Ein Tick der Überwachung. `alive` sagt, ob der Prozess mit der PID noch läuft.
-    pub fn tick(&mut self, now_ms: i64, mut alive: impl FnMut(u32) -> bool) -> TickOutcome {
+    /// Hinterlegt die Prozess-Startzeit der aktiven Sitzung (Identität der PID).
+    pub fn set_process_start(&mut self, start: Option<u64>) {
+        if let Some(active) = self.active.as_mut() {
+            active.process_start = start;
+        }
+    }
+
+    /// Ein Tick der Überwachung. `alive(pid, process_start)` sagt, ob genau dieser Prozess noch läuft.
+    pub fn tick(&mut self, now_ms: i64, mut alive: impl FnMut(u32, Option<u64>) -> bool) -> TickOutcome {
         let Some(active) = self.active.as_mut() else {
             return TickOutcome::Idle;
         };
-        if alive(active.pid) {
+        if alive(active.pid, active.process_start) {
             active.last_seen_ms = now_ms;
             return TickOutcome::Running {
                 game_id: active.game_id.clone(),
@@ -107,7 +119,7 @@ impl Tracker {
 
     /// Nimmt eine persistierte Sitzung nach dem Launcher-Start wieder auf, sofern
     /// der Prozess noch läuft; andernfalls wird sie bei `last_seen` abgeschlossen.
-    pub fn restore(&mut self, persisted: Option<RunningSession>, now_ms: i64, alive: impl FnMut(u32) -> bool) -> TickOutcome {
+    pub fn restore(&mut self, persisted: Option<RunningSession>, now_ms: i64, alive: impl FnMut(u32, Option<u64>) -> bool) -> TickOutcome {
         let Some(p) = persisted else {
             return TickOutcome::Idle;
         };
@@ -143,8 +155,8 @@ impl Tracker {
 mod tests {
     use super::*;
 
-    const NEVER: fn(u32) -> bool = |_| false;
-    const FOREVER: fn(u32) -> bool = |_| true;
+    const NEVER: fn(u32, Option<u64>) -> bool = |_, _| false;
+    const FOREVER: fn(u32, Option<u64>) -> bool = |_, _| true;
 
     #[test]
     fn rejects_second_session_while_running() {
@@ -213,6 +225,7 @@ mod tests {
             pid: 7,
             start: "2024-01-01T10:00:00.000Z".into(),
             last_seen: "2024-01-01T10:05:00.000Z".into(),
+            process_start: None,
         };
         let now = parse_iso_ms("2024-01-01T10:05:04.000Z").unwrap();
         assert_eq!(tracker.restore(Some(persisted), now, FOREVER), TickOutcome::Running { game_id: "a".into() });
@@ -228,6 +241,7 @@ mod tests {
             pid: 7,
             start: "2024-01-01T10:00:00.000Z".into(),
             last_seen: "2024-01-01T10:05:00.000Z".into(),
+            process_start: None,
         };
         let now = parse_iso_ms("2024-01-02T10:00:00.000Z").unwrap();
         assert_eq!(
