@@ -10,6 +10,7 @@ mod process;
 mod settings;
 mod store;
 mod timeutil;
+mod trust;
 mod tracker;
 #[cfg(desktop)]
 mod tray;
