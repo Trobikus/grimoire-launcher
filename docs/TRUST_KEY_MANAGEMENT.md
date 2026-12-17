@@ -1,0 +1,32 @@
+# Paketsignierung, Trust Manager, Katalog (GL-SEC-003/004/005)
+
+## Modell
+
+- Jedes Release-Asset `X` bekommt ein Begleit-Asset **`X.manifest.json`** (signierte Hülle, `src-tauri/src/trust/manifest.rs`).
+- Hülle = `{ payload: "<JSON-Text>", signature: { algorithm: "ed25519", keyId, signature(base64) } }`. Signiert werden die exakten UTF-8-Bytes von `payload` (keine Kanonisierung nötig).
+- Nutzlast (Manifestversion 1): `packageId, gameId, publisherId, version, platform, archiveFormat, assetName, downloadUrl, sha256, size`. Unbekannte Felder und unbekannte Versionen werden abgelehnt.
+- **Alle** Prüfungen laufen durch `trust::TrustManager` (Signatur, Schlüsselstatus, Widerruf, Publisher↔Schlüssel↔Repo, Plattform, Format, Größe, SHA-256). Der Installer ruft nur `verify_package`/`decide_unsigned` auf – und zwar *vor* dem Entpacken.
+- Der Launcher enthält nur öffentliche Schlüssel (`src-tauri/src/trust/trust_config.json`). Private Schlüssel gehören nie in ein Repository, nie in den Launcher.
+- Ein Paket mit Manifest, das nicht verifiziert, wird nie auf den „unsigniert“-Pfad zurückgestuft.
+- **Übergangsregel (vom Projektinhaber gewählt):** Für `Trobikus/ashen-crown` und `Trobikus/archiv-des-vergessens` sind unsignierte Pakete bis **2027-06-30** erlaubt (`legacyUnsigned.validUntil`). Danach und für alle anderen Repos gilt: unsigniert = abgelehnt. Folge: selbst hinzugefügte Repos ohne Manifest sind nicht mehr installierbar.
+
+## Erstmalige Einrichtung (einmalig, offline beim Publisher)
+
+1. `cargo run --example sign_tool -- keygen <pfad>/grimoire-pkg.key grimoire-2027-a` – erzeugt den privaten Schlüssel (nur in dieser Datei; sichern, **nicht** einchecken) und gibt den Eintrag für `trust_config.json` aus.
+2. Eintrag in `keys` ergänzen, `publisherId` auf `grimoire-interactive` setzen, Launcher-Release veröffentlichen (nur mit ausdrücklicher Freigabe).
+3. Pro Release: `manifest` erzeugen, `sign` ausführen, `<asset>.manifest.json` als Release-Asset hochladen.
+
+## Rotation
+
+Neuen Schlüssel mit neuer `keyId` aufnehmen und Launcher ausliefern; alten Schlüssel mit `validUntil` befristen (Überlappung, damit Altpakete verifizierbar bleiben). Danach neue Pakete nur noch mit dem neuen Schlüssel signieren und den alten Eintrag in einem späteren Launcher-Release entfernen.
+
+## Widerruf
+
+Kompromittierter Schlüssel: `keyId` in `revoked.keys`, einzelne Pakete in `revoked.packages`. Wirkt, sobald Nutzer den Launcher aktualisieren. **Grenze:** Es gibt (noch) keinen Online-Widerrufsdienst; ein Widerruf ist so schnell wie der Launcher-Update-Kanal. Ein späterer, selbst signierter Widerrufsdienst ist als Erweiterung vorgesehen.
+
+## Katalog (GL-SEC-005)
+
+- Remote-Katalog muss eine signierte Hülle sein; Nutzlast `{ schemaVersion: 1, games: [{ publisherId, owner, name, title, description, assetPattern?, coverUrl? }] }`.
+- Validiert werden: Schemaversion, Bezeichner (`[A-Za-z0-9._-]`), eindeutige `owner/name`, Asset-Muster (`[A-Za-z0-9._+-]`), Cover nur `https` auf `raw.githubusercontent.com`, `objects.githubusercontent.com`, `grimoire-interactive.de`, Publisher↔Schlüssel↔Repo. **Ein einziger ungültiger Eintrag verwirft den ganzen Katalog.** Keine Pfade, keine Befehle.
+- Der bisherige unsignierte Katalog (JSON-Liste in `Trobikus/launcher-catalog`) wird **ignoriert**; es gilt der eingebaute Katalog (Ashen Crown, Archiv des Vergessens). Migration: Katalog mit `sign_tool` signieren und als Hülle unter derselben URL ablegen.
+- Ein signierter Katalog ersetzt nie die Paketprüfung.

@@ -1,14 +1,17 @@
 //! Grimoire Launcher – Einstiegspunkt der Tauri-Anwendung.
 
+mod archive;
 mod catalog;
 mod commands;
 mod github;
 mod install;
 mod model;
+mod netguard;
 mod process;
 mod settings;
 mod store;
 mod timeutil;
+mod trust;
 mod tracker;
 #[cfg(desktop)]
 mod tray;
@@ -56,6 +59,24 @@ pub fn run() {
                 .map_err(|err| format!("Bibliothek konnte nicht geladen werden ({}): {err}", data_dir.display()))?;
             eprintln!("[launcher] Datenverzeichnis: {}", data_dir.display());
 
+            // Unterbrochene Installationen (Absturz/Stromausfall) zurückrollen und Staging-Reste löschen.
+            {
+                let mut roots = vec![store.games_dir.clone()];
+                if let Some(custom) = app.state::<settings::SettingsState>().get().install_dir {
+                    roots.push(custom.into());
+                }
+                for game in &store.library.games {
+                    if let Some(parent) = game.install.as_ref().and_then(|i| i.dir.as_deref()).and_then(|d| std::path::Path::new(d).parent()) {
+                        roots.push(parent.to_path_buf());
+                    }
+                }
+                roots.sort();
+                roots.dedup();
+                for root in roots {
+                    install::recover_interrupted(&root);
+                }
+            }
+
             let state: SharedState = Arc::new(std::sync::Mutex::new(AppState {
                 store,
                 tracker: Tracker::new(),
@@ -69,7 +90,7 @@ pub fn run() {
                 let mut st = commands::lock(&state);
                 let persisted = st.store.library.running.clone();
                 let AppState { tracker, children, .. } = &mut *st;
-                let outcome = tracker.restore(persisted, timeutil::now_ms(), |pid| commands::is_alive(children, pid));
+                let outcome = tracker.restore(persisted, timeutil::now_ms(), |pid, start| commands::is_alive(children, pid, start));
                 drop(st);
                 commands::handle_outcome(app.handle(), &state, outcome);
             }
@@ -102,6 +123,7 @@ pub fn run() {
             commands::update_game,
             commands::remove_game,
             commands::launch_game,
+            commands::stop_game,
             commands::import_cover,
             commands::import_cover_from_url,
             commands::get_catalog,

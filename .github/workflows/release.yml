@@ -12,8 +12,10 @@ on:
       - '.github/workflows/release.yml'
   workflow_dispatch:
 
+# Minimale Rechte: Bauen und Prüfen brauchen nur Leserechte. Schreibrechte (Release anlegen)
+# hat ausschließlich der Job `publish`, der keinen Quellcode baut und keine Signaturschlüssel sieht.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -63,9 +65,13 @@ jobs:
     if: needs.check.outputs.release == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -83,6 +89,12 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Lockfile-Konsistenz prüfen
+        shell: pwsh
+        run: |
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "Lockfiles weichen vom Manifest ab" }
 
       - name: Run release quality gates
         shell: pwsh
@@ -203,7 +215,109 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Release im privaten Repo anlegen
+      # Die fertigen Dateien gehen als Artefakt an den separaten Job `publish`.
+      - name: Release-Dateien als Artefakt übergeben
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ needs.check.outputs.tag }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Software-Stückliste (SBOM, CycloneDX) für Rust- und npm-Abhängigkeiten. Läuft ohne Secrets.
+  sbom:
+    name: SBOM erzeugen
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: SBOM erzeugen
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          mkdir -p sbom
+          npm sbom --sbom-format cyclonedx --omit dev > sbom/grimoire-launcher-npm.cdx.json
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          (cd src-tauri && cargo cyclonedx --format json --spec-version 1.5 --override-filename grimoire-launcher-rust.cdx)
+          mv src-tauri/grimoire-launcher-rust.cdx.json sbom/
+
+      - name: SBOM als Artefakt übergeben
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ needs.check.outputs.tag }}
+          path: sbom/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Einziger Job mit Schreibrechten: prüft die Artefakte und legt das Release an.
+  publish:
+    name: Artefakte prüfen und Release anlegen
+    needs: [check, windows, sbom]
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Release-Dateien laden
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-${{ needs.check.outputs.tag }}
+          path: release-assets
+
+      - name: SBOM laden
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom-${{ needs.check.outputs.tag }}
+          path: sbom
+
+      - name: Artefakte validieren
+        shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for f in SHA256SUMS.txt latest.json release-manifest.json Grimoire-Launcher-Setup.exe; do
+            test -s "$f" || { echo "::error::$f fehlt oder ist leer"; exit 1; }
+          done
+          ls *.exe >/dev/null && ls *.msi >/dev/null || { echo "::error::Installer fehlt"; exit 1; }
+          # Prüfsummen aller Dateien nachrechnen (Windows-Zeilenenden entfernen).
+          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          # latest.json: Version, Signatur und URL müssen zu diesem Release gehören.
+          node -e '
+            const j = JSON.parse(require("fs").readFileSync("latest.json", "utf8").replace(/^\uFEFF/, ""));
+            const p = j.platforms && j.platforms["windows-x86_64"];
+            if (j.version !== process.env.VERSION) throw new Error("latest.json: falsche Version " + j.version);
+            if (!p || !p.signature || p.signature.length < 20) throw new Error("latest.json: Updater-Signatur fehlt");
+            const prefix = "https://github.com/" + process.env.REPO + "/releases/download/" + process.env.TAG + "/";
+            if (!p.url.startsWith(prefix)) throw new Error("latest.json: unerwartete URL " + p.url);
+            console.log("latest.json ok:", p.url);
+          '
+          # Jede in latest.json genannte Datei muss im Release liegen.
+          name=$(node -e 'const j=JSON.parse(require("fs").readFileSync("latest.json","utf8").replace(/^\uFEFF/,""));console.log(decodeURIComponent(j.platforms["windows-x86_64"].url.split("/").pop()))')
+          test -f "$name" || { echo "::error::$name fehlt im Release"; exit 1; }
+
+      - name: Release anlegen
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.check.outputs.tag }}
@@ -215,3 +329,4 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*
+            sbom/*

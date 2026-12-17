@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -29,6 +31,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -51,6 +55,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # Lockfiles müssen zum Manifest passen (`npm ci` und `--locked` scheitern sonst) und dürfen
+      # durch den Build nicht verändert werden.
+      - name: Lockfile-Konsistenz prüfen
+        shell: bash
+        run: git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+
       - name: TypeScript typecheck
         run: npm run typecheck
 
@@ -71,6 +81,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -94,3 +106,35 @@ jobs:
       # Release-Optimierung (LTO). Der echte Release-Build läuft im Workflow `Release`.
       - name: Build Windows installers
         run: npm run tauri -- build --debug --bundles nsis,msi
+
+  # Abhängigkeits-Audit: bekannte Schwachstellen in npm- und Rust-Abhängigkeiten.
+  # In Pull Requests nur Hinweis (neue Advisories sollen fremde PRs nicht blockieren); auf main und per
+  # Zeitplan/Handstart ist ein Fund ein Fehler.
+  audit:
+    name: Abhängigkeits-Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: npm audit (Produktivabhängigkeiten)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Setup stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo audit
+        working-directory: src-tauri
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit

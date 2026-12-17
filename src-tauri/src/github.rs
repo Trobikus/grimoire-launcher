@@ -269,11 +269,23 @@ fn no_match_error(assets: &[AssetInfo], reason: &str) -> String {
 
 /// Vollständiger Abruf: neuestes Release holen und Asset auswählen (immer ohne Cache,
 /// damit unmittelbar vor dem Download die wirklich aktuelle Version gilt).
+#[allow(dead_code)]
 pub fn latest_with_asset(owner: &str, name: &str, pattern: Option<&str>) -> Result<(ReleaseInfo, AssetInfo), String> {
+    latest_with_manifest(owner, name, pattern).map(|(info, asset, _)| (info, asset))
+}
+
+/// Wie [`latest_with_asset`], liefert zusätzlich das signierte Manifest-Asset `<asset>.manifest.json`, falls vorhanden.
+pub fn latest_with_manifest(
+    owner: &str,
+    name: &str,
+    pattern: Option<&str>,
+) -> Result<(ReleaseInfo, AssetInfo, Option<AssetInfo>), String> {
     let (mut info, assets) = fetch_raw_assets(owner, name)?;
     let selected = select_asset(&assets, pattern, current_os())?.clone();
+    let manifest_name = format!("{}.manifest.json", selected.name).to_lowercase();
+    let manifest = assets.iter().find(|a| a.name.to_lowercase() == manifest_name).cloned();
     info.asset = Some(selected.clone());
-    Ok((info, selected))
+    Ok((info, selected, manifest))
 }
 
 /// (Release-Metadaten, Assets) direkt von der API – gemeinsame Basis für Cache- und Frisch-Abruf.

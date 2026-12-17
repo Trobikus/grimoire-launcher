@@ -48,16 +48,51 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
             Err(e) => return Err(e),
         };
-        match serde_json::from_str::<Library>(&text) {
-            Ok(lib) => Ok(normalize(lib)),
-            Err(err) => {
-                // Beschädigte Datei nicht überschreiben, sondern zur Diagnose sichern.
-                let backup = file.with_extension(format!("json.corrupt-{}", now_ms()));
-                fs::rename(file, &backup)?;
-                eprintln!("[store] library.json beschädigt ({err}); gesichert unter {}", backup.display());
-                Ok(Library::default())
+        let mut value = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) if v.is_object() => v,
+            other => {
+                let err = other.err().map(|e| e.to_string()).unwrap_or_else(|| "kein JSON-Objekt".into());
+                return Self::quarantine(file, &err);
+            }
+        };
+        let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if version > LIBRARY_VERSION {
+            // Nie überschreiben: ein neuerer Launcher hat diese Bibliothek geschrieben.
+            return Err(io::Error::other(format!(
+                "Die Bibliothek wurde mit einer neueren Launcher-Version (Format {version}) angelegt. Bitte den Launcher aktualisieren; die Datei wurde nicht verändert."
+            )));
+        }
+        if version < LIBRARY_VERSION {
+            let backup = file.with_extension(format!("json.bak-v{version}-{}", now_ms()));
+            fs::copy(file, &backup)?;
+            eprintln!("[store] Migration der Bibliothek v{version} -> v{LIBRARY_VERSION} (Sicherung: {})", backup.display());
+            if let Err(err) = migrate(&mut value, version) {
+                return Err(io::Error::other(format!(
+                    "Migration der Bibliothek fehlgeschlagen ({err}). Die Originaldatei und die Sicherung {} sind unverändert.",
+                    backup.display()
+                )));
             }
         }
+        match serde_json::from_value::<Library>(value) {
+            Ok(lib) => {
+                if let Err(err) = validate_library(&lib) {
+                    return Err(io::Error::other(format!("Bibliothek ist inkonsistent ({err}); die Datei wurde nicht verändert.")));
+                }
+                Ok(normalize(lib))
+            }
+            Err(err) if version < LIBRARY_VERSION => {
+                Err(io::Error::other(format!("Bibliothek nach der Migration ungültig ({err}); die Originaldatei wurde nicht verändert.")))
+            }
+            Err(err) => Self::quarantine(file, &err.to_string()),
+        }
+    }
+
+    /// Beschädigte Datei nicht überschreiben, sondern zur Diagnose sichern; es startet eine leere Bibliothek.
+    fn quarantine(file: &Path, err: &str) -> io::Result<Library> {
+        let backup = file.with_extension(format!("json.corrupt-{}", now_ms()));
+        fs::rename(file, &backup)?;
+        eprintln!("[store] library.json beschädigt ({err}); gesichert unter {}", backup.display());
+        Ok(Library::default())
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -275,77 +310,30 @@ impl Store {
     // ------------------------------------------------------------ Deckbilder
 
     /// Kopiert ein Bild nach `covers/` (inhaltshash-basiert, dadurch dedupliziert)
-    /// und gibt den neuen Pfad zurück.
+    /// und gibt den neuen Pfad zurück. Das Format wird am Inhalt geprüft, nicht an der Endung.
     pub fn import_cover(&mut self, source: &str) -> Result<String, String> {
         let source_path = Path::new(source);
-        let ext = source_path
+        source_path
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .filter(|e| COVER_EXTENSIONS.contains(&e.as_str()))
             .ok_or_else(|| "Nicht unterstütztes Bildformat (erlaubt: png, jpg, jpeg, webp, gif, bmp).".to_string())?;
-        let bytes = fs::read(source_path).map_err(|e| format!("Deckbild konnte nicht gelesen werden: {e}"))?;
-        let target = self.covers_dir.join(format!("{:016x}.{ext}", fnv1a64(&bytes)));
-        if !target.exists() {
-            fs::write(&target, &bytes).map_err(|e| format!("Deckbild konnte nicht gespeichert werden: {e}"))?;
+        let meta = fs::metadata(source_path).map_err(|e| format!("Deckbild konnte nicht gelesen werden: {e}"))?;
+        if meta.len() > crate::netguard::MAX_IMAGE_BYTES {
+            return Err("Das Bild ist zu groß (Limit 8 MiB).".into());
         }
-        Ok(target.to_string_lossy().to_string())
+        let bytes = fs::read(source_path).map_err(|e| format!("Deckbild konnte nicht gelesen werden: {e}"))?;
+        self.import_cover_bytes(&bytes)
     }
 
-    /// Lädt ein Deckbild von einer HTTP(S)-URL herunter, speichert es in `covers/`
-    /// (inhaltshash-basiert) und gibt den lokalen Pfad zurück.
-    pub fn import_cover_from_url(&mut self, url: &str) -> Result<String, String> {
-        let url = url.trim();
-        if url.is_empty() {
-            return Err("URL darf nicht leer sein.".into());
-        }
-
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(concat!("Grimoire-Launcher/", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|e| format!("HTTP-Client konnte nicht gestartet werden: {e}"))?;
-
-        let response = client
-            .get(url)
-            .send()
-            .map_err(|e| format!("Cover konnte nicht heruntergeladen werden: {e}"))?;
-
-        if !response.status().is_success() {
-            return Err(format!("Server antwortete mit Status {}", response.status()));
-        }
-
-        // Dateiendung ermitteln: zuerst aus der URL (ohne Query/Hash)
-        let path_ext = url
-            .split('?')
-            .next()
-            .and_then(|u| u.rsplit('.').next())
-            .map(str::to_ascii_lowercase)
-            .filter(|e| COVER_EXTENSIONS.contains(&e.as_str()));
-
-        // Fallback: Content-Type Header
-        let ext = path_ext.or_else(|| {
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|ct| match ct.split(';').next().unwrap_or("").trim() {
-                    "image/png" => Some("png".to_string()),
-                    "image/jpeg" => Some("jpg".to_string()),
-                    "image/webp" => Some("webp".to_string()),
-                    "image/gif" => Some("gif".to_string()),
-                    "image/bmp" => Some("bmp".to_string()),
-                    _ => None,
-                })
-        }).unwrap_or_else(|| "png".to_string());
-
-        let bytes = response
-            .bytes()
-            .map_err(|e| format!("Bilddaten konnten nicht gelesen werden: {e}"))?;
-
-        let target = self.covers_dir.join(format!("{:016x}.{ext}", fnv1a64(&bytes)));
+    /// Speichert bereits geladene Bilddaten (Format wird am Inhalt erkannt) in `covers/`.
+    pub fn import_cover_bytes(&mut self, bytes: &[u8]) -> Result<String, String> {
+        let ext = crate::netguard::sniff_image(bytes)
+            .ok_or("Die Datei ist kein unterstütztes Bild (PNG, JPEG, GIF, WebP, BMP).")?;
+        let target = self.covers_dir.join(format!("{:016x}.{ext}", fnv1a64(bytes)));
         if !target.exists() {
-            fs::write(&target, &bytes).map_err(|e| format!("Deckbild konnte nicht gespeichert werden: {e}"))?;
+            fs::write(&target, bytes).map_err(|e| format!("Deckbild konnte nicht gespeichert werden: {e}"))?;
         }
         Ok(target.to_string_lossy().to_string())
     }
@@ -386,6 +374,48 @@ fn parent_dir(exe_path: &str) -> String {
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string())
+}
+
+/// Ein Migrationsschritt hebt das JSON von Version `n` auf `n + 1`.
+type MigrationStep = fn(&mut serde_json::Value) -> Result<(), String>;
+
+/// Explizite Migrationskette: Index = Quellversion. Neue Formate hängen einen Schritt an
+/// und erhöhen `LIBRARY_VERSION`.
+const MIGRATIONS: [MigrationStep; 1] = [migrate_v0_to_v1];
+
+/// v0 (ohne `version`-Feld) -> v1: Version eintragen, fehlende Pflichtlisten ergänzen.
+fn migrate_v0_to_v1(v: &mut serde_json::Value) -> Result<(), String> {
+    let obj = v.as_object_mut().ok_or("Wurzel ist kein Objekt")?;
+    match obj.get("games") {
+        None | Some(serde_json::Value::Null) => {
+            obj.insert("games".into(), serde_json::json!([]));
+        }
+        Some(g) if g.is_array() => {}
+        Some(_) => return Err("`games` ist keine Liste".into()),
+    }
+    obj.insert("version".into(), 1.into());
+    Ok(())
+}
+
+fn migrate(value: &mut serde_json::Value, from: u32) -> Result<(), String> {
+    for (version, step) in MIGRATIONS.iter().enumerate().skip(from as usize) {
+        step(value).map_err(|e| format!("Schritt v{version}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Prüft die Bibliothek auf Konsistenz (eindeutige, nicht leere IDs).
+fn validate_library(lib: &Library) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for g in &lib.games {
+        if g.id.trim().is_empty() {
+            return Err("Spiel ohne ID".into());
+        }
+        if !seen.insert(g.id.as_str()) {
+            return Err(format!("doppelte Spiel-ID {}", g.id));
+        }
+    }
+    Ok(())
 }
 
 fn normalize(lib: Library) -> Library {
@@ -529,6 +559,7 @@ mod tests {
             pid: 1,
             start: "1970-01-01T00:00:00.000Z".into(),
             last_seen: "1970-01-01T00:00:00.000Z".into(),
+            process_start: None,
         });
         assert!(store.remove_game(&game.id).is_some());
         assert!(store.library.running.is_none());
@@ -597,6 +628,76 @@ mod tests {
         cleanup(&dir);
     }
 
+    fn write_library(dir: &Path, json: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let f = dir.join("library.json");
+        fs::write(&f, json).unwrap();
+        f
+    }
+    fn tmp_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("grimoire-mig-{tag}-{}-{}", std::process::id(), now_ms()))
+    }
+
+    #[test]
+    fn v0_library_is_migrated_with_backup_and_keeps_games() {
+        let dir = tmp_dir("v0");
+        let game = r#"{"id":"g1","title":"Alt","description":"","exePath":"C:/a.exe","args":"","workingDir":"","coverPath":null,"addedAt":"2020-01-01T00:00:00.000Z","stats":{"totalSeconds":42,"sessions":1,"lastPlayedAt":null},"history":[]}"#;
+        let json = format!(r#"{{"games":[{game}],"running":null}}"#);
+        let f = write_library(&dir, &json);
+        let store = Store::open(&dir);
+        match store {
+            Ok(store) => {
+                assert_eq!(store.library.version, LIBRARY_VERSION);
+                assert_eq!(store.library.games.len(), 1);
+                assert_eq!(store.library.games[0].title, "Alt");
+            }
+            Err(e) => panic!("{e}"),
+        }
+        let backups: Vec<_> = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".bak-v0-")).collect();
+        assert_eq!(backups.len(), 1, "Sicherung vor der Migration");
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), json);
+        assert_eq!(fs::read_to_string(&f).unwrap(), json, "Datei wird erst beim nächsten Speichern ersetzt");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn newer_library_is_refused_and_left_untouched() {
+        let dir = tmp_dir("future");
+        let json = r#"{"version":99,"games":[],"running":null,"neuesFeld":1}"#;
+        let f = write_library(&dir, json);
+        let err = Store::open(&dir).err().expect("muss abgelehnt werden");
+        assert!(err.to_string().contains("neueren"), "{err}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), json);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn failed_migration_or_inconsistent_library_never_destroys_the_original() {
+        let dir = tmp_dir("badmig");
+        let json = r#"{"games":"kaputt"}"#;
+        let f = write_library(&dir, json);
+        assert!(Store::open(&dir).is_err());
+        assert_eq!(fs::read_to_string(&f).unwrap(), json);
+        cleanup(&dir);
+
+        let dir = tmp_dir("dupe");
+        let g = r#"{"id":"x","title":"A","description":"","exePath":"a","args":"","workingDir":"","coverPath":null,"addedAt":"2020-01-01T00:00:00.000Z","stats":{"totalSeconds":0,"sessions":0,"lastPlayedAt":null},"history":[]}"#;
+        let json = format!(r#"{{"version":1,"games":[{g},{g}],"running":null}}"#);
+        let f = write_library(&dir, &json);
+        assert!(Store::open(&dir).err().unwrap().to_string().contains("doppelte"));
+        assert_eq!(fs::read_to_string(&f).unwrap(), json);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn current_version_needs_no_backup() {
+        let dir = tmp_dir("cur");
+        write_library(&dir, r#"{"version":1,"games":[],"running":null}"#);
+        Store::open(&dir).unwrap();
+        assert!(!fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bak-")));
+        cleanup(&dir);
+    }
+
     #[test]
     fn corrupt_file_is_backed_up_and_reset() {
         let (mut store, dir) = temp_store("corrupt");
@@ -615,12 +716,12 @@ mod tests {
         let src_dir = dir.join("src");
         fs::create_dir_all(&src_dir).unwrap();
         let src = src_dir.join("bild.PNG");
-        fs::write(&src, b"fake-png-bytes").unwrap();
+        fs::write(&src, b"\x89PNG\r\n\x1a\nfake-png-bytes").unwrap();
 
         let imported = store.import_cover(src.to_str().unwrap()).unwrap();
         assert!(imported.ends_with(".png"), "{imported}");
         assert!(Path::new(&imported).starts_with(dir.join("covers")));
-        assert_eq!(fs::read_to_string(&imported).unwrap(), "fake-png-bytes");
+        assert!(fs::read(&imported).unwrap().ends_with(b"fake-png-bytes"));
 
         let again = store.import_cover(src.to_str().unwrap()).unwrap();
         assert_eq!(imported, again, "same content maps to same file");
@@ -628,6 +729,9 @@ mod tests {
         let bad = src_dir.join("bild.txt");
         fs::write(&bad, b"x").unwrap();
         assert!(store.import_cover(bad.to_str().unwrap()).is_err());
+        let fake = src_dir.join("fake.png");
+        fs::write(&fake, b"<svg onload=alert(1)>").unwrap();
+        assert!(store.import_cover(fake.to_str().unwrap()).unwrap_err().contains("kein unterstütztes Bild"), "Endung .png genügt nicht");
         assert!(store.import_cover(src_dir.join("fehlt.png").to_str().unwrap()).is_err());
         cleanup(&dir);
     }
@@ -642,7 +746,7 @@ mod tests {
     fn delete_cover_only_removes_unused_imports() {
         let (mut store, dir) = temp_store("delcover");
         let src = dir.join("src.png");
-        fs::write(&src, b"cover").unwrap();
+        fs::write(&src, b"\x89PNG\r\n\x1a\ncover").unwrap();
         let imported = store.import_cover(src.to_str().unwrap()).unwrap();
         let a = store.add_game(input("A", "a.exe"), 0).unwrap();
         let b = store.add_game(input("B", "b.exe"), 0).unwrap();
