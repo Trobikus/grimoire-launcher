@@ -163,14 +163,8 @@ button {
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 24px;
-  letter-spacing: -0.02em;
-  background: linear-gradient(145deg, var(--accent-strong), #80652c);
-  box-shadow: 0 8px 24px rgba(177, 138, 62, 0.45);
-  color: var(--on-accent);
+  display: block;
+  box-shadow: 0 8px 24px rgba(177, 138, 62, 0.3);
 }
 
 .brand__studio {
