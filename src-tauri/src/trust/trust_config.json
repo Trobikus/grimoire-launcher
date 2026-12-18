@@ -1,6 +1,12 @@
 {
   "schemaVersion": 1,
-  "keys": [],
+  "keys": [
+    {
+      "keyId": "grimoire-2027-a",
+      "publisherId": "grimoire-interactive",
+      "publicKey": "RiZl6E5YiBo+5t8PkCPoCzrreAaJ+wLZj2+o0pMECDU="
+    }
+  ],
   "publishers": [
     {
       "id": "grimoire-interactive",
