@@ -34,12 +34,42 @@ impl Store {
         let games_dir = data_dir.join("games");
         let file = data_dir.join("library.json");
         let library = Self::load(&file)?;
-        Ok(Self {
+        let mut store = Self {
             file,
             covers_dir,
             games_dir,
             library,
-        })
+        };
+        store.prune_legacy_games();
+        Ok(store)
+    }
+
+    /// Entfernt Bibliothekseinträge des alten, falschen Projekts `Trobikus/archiv-des-vergessens`
+    /// (ersetzt durch `archiv-des-vergessens-2`). Vorher wird eine Sicherung der Bibliothek angelegt;
+    /// ein gerade laufendes Spiel bleibt unangetastet.
+    fn prune_legacy_games(&mut self) {
+        let running_id = self.library.running.as_ref().map(|r| r.game_id.clone());
+        let legacy: Vec<(String, Option<String>)> = self
+            .library
+            .games
+            .iter()
+            .filter(|g| is_legacy_archiv(g) && running_id.as_deref() != Some(g.id.as_str()))
+            .map(|g| (g.id.clone(), g.install.as_ref().and_then(|i| i.dir.clone())))
+            .collect();
+        if legacy.is_empty() {
+            return;
+        }
+        let backup = self.file.with_extension(format!("json.bak-legacy-{}", now_ms()));
+        if fs::copy(&self.file, &backup).is_err() {
+            return; // ohne Sicherung nichts löschen
+        }
+        for (id, dir) in &legacy {
+            self.delete_install_dir(id, dir.as_deref());
+            self.library.games.retain(|g| &g.id != id);
+        }
+        if let Err(err) = self.save() {
+            eprintln!("[store] Bereinigung des alten Archiv-Eintrags konnte nicht gespeichert werden: {err}");
+        }
     }
 
     fn load(file: &Path) -> io::Result<Library> {
@@ -418,6 +448,13 @@ fn validate_library(lib: &Library) -> Result<(), String> {
     Ok(())
 }
 
+/// Alter Eintrag mit Repo-Verknüpfung auf `Trobikus/archiv-des-vergessens` (ohne `-2`).
+fn is_legacy_archiv(g: &Game) -> bool {
+    g.repo.as_ref().is_some_and(|r| {
+        r.owner.eq_ignore_ascii_case("Trobikus") && r.name.eq_ignore_ascii_case("archiv-des-vergessens")
+    })
+}
+
 fn normalize(lib: Library) -> Library {
     let mut games = lib.games;
     for game in &mut games {
@@ -496,6 +533,24 @@ mod tests {
         assert_eq!(reopened.library.games[0].title, "Testspiel");
         assert_eq!(reopened.library.games[0].added_at, "2023-11-14T22:13:20.000Z");
         assert_eq!(reopened.library.version, LIBRARY_VERSION);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn legacy_archiv_entry_is_pruned_on_open_but_new_one_stays() {
+        let (mut store, dir) = temp_store("legacy");
+        let mut old = input("Archiv des Vergessens", r"C:\Games\alt.exe");
+        old.repo = Some(RepoLink { owner: "Trobikus".into(), name: "archiv-des-vergessens".into(), asset_pattern: None });
+        let mut new = input("Archiv des Vergessens", r"C:\Games\neu.exe");
+        new.repo = Some(RepoLink { owner: "Trobikus".into(), name: "archiv-des-vergessens-2".into(), asset_pattern: None });
+        store.add_game(old, 1_700_000_000_000).unwrap();
+        let keep = store.add_game(new, 1_700_000_000_001).unwrap();
+        store.add_game(input("Eigenes Spiel", r"C:\Games\x.exe"), 1_700_000_000_002).unwrap();
+
+        let reopened = Store::open(&dir).unwrap();
+        assert_eq!(reopened.library.games.len(), 2);
+        assert!(reopened.library.games.iter().any(|g| g.id == keep.id));
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("bak-legacy")));
         cleanup(&dir);
     }
 
