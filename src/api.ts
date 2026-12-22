@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  AuthStatus,
   Game,
   GameInput,
   GamePatch,
@@ -20,6 +21,14 @@ async function pickFile(filter: { name: string; extensions: string[] }): Promise
 }
 
 export const api = {
+  // ---------------------------------------------------------------- Kontoanmeldung
+
+  authStatus: () => invoke<AuthStatus>('auth_status'),
+  /** Öffnet die Anmeldung im Systembrowser und wartet auf die Rückkehr. */
+  authLogin: () => invoke<AuthStatus>('auth_login'),
+  authCancelLogin: () => invoke<void>('auth_cancel_login'),
+  authLogout: () => invoke<void>('auth_logout'),
+
   listGames: () => invoke<Game[]>('list_games'),
   getTracking: () => invoke<RunningSession | null>('get_tracking'),
   addGame: (input: GameInput) => invoke<Game>('add_game', { input }),

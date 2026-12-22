@@ -10,6 +10,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
+    auth::{AuthService, AuthStatus},
     github,
     install,
     model::*,
@@ -32,6 +33,9 @@ pub struct AppState {
 }
 
 pub type SharedState = Arc<Mutex<AppState>>;
+
+/// Kontoanmeldung (siehe `auth.rs`).
+pub struct AuthState(pub Arc<AuthService>);
 
 pub const EVENT_LIBRARY_CHANGED: &str = "library:changed";
 pub const EVENT_TRACKING_CHANGED: &str = "tracking:changed";
@@ -144,6 +148,36 @@ pub fn start_tracker_thread(app: AppHandle, state: SharedState) {
 }
 
 // ------------------------------------------------------------------ Commands
+
+/// Stand der Kontoanmeldung; erneuert bei Bedarf das Zugriffstoken. Die Oberfläche zeigt erst danach etwas an.
+#[tauri::command]
+pub async fn auth_status(auth: State<'_, AuthState>) -> Result<AuthStatus, String> {
+    let service = auth.0.clone();
+    tauri::async_runtime::spawn_blocking(move || service.status(timeutil::now_ms())).await.map_err(|e| e.to_string())
+}
+
+/// Öffnet die Anmeldung im Systembrowser und wartet auf die Rückkehr (höchstens 5 Minuten).
+#[tauri::command]
+pub async fn auth_login(app: AppHandle, auth: State<'_, AuthState>) -> Result<AuthStatus, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let service = auth.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.login(|url| app.opener().open_url(url, None::<&str>).map_err(|e| format!("Der Browser konnte nicht geöffnet werden: {e}")), timeutil::now_ms)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn auth_cancel_login(auth: State<'_, AuthState>) {
+    auth.0.cancel_login();
+}
+
+#[tauri::command]
+pub async fn auth_logout(auth: State<'_, AuthState>) -> Result<(), String> {
+    let service = auth.0.clone();
+    tauri::async_runtime::spawn_blocking(move || service.logout()).await.map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 pub fn list_games(state: State<'_, SharedState>) -> Vec<Game> {

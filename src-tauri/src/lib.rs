@@ -1,6 +1,7 @@
 //! Grimoire Launcher – Einstiegspunkt der Tauri-Anwendung.
 
 mod archive;
+mod auth;
 mod catalog;
 mod commands;
 mod github;
@@ -95,6 +96,10 @@ pub fn run() {
                 commands::handle_outcome(app.handle(), &state, outcome);
             }
 
+            // Kontoanmeldung: Token liegen im Anmeldedatenspeicher des Betriebssystems, nie in der Weboberfläche.
+            let auth_client = auth::AuthClient::new(&auth::base_url())?;
+            app.manage(commands::AuthState(Arc::new(auth::AuthService::new(Box::new(auth::KeyringVault), auth_client))));
+
             app.manage(state.clone());
             commands::start_tracker_thread(app.handle().clone(), state);
             Ok(())
@@ -113,6 +118,10 @@ pub fn run() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            commands::auth_status,
+            commands::auth_login,
+            commands::auth_cancel_login,
+            commands::auth_logout,
             commands::get_settings,
             commands::set_settings,
             commands::get_autostart,

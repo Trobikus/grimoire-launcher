@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import './Settings.css';
 import { api, errorMessage } from '../api';
+import { useAuth } from '../auth';
 import type { GameStartAction, Settings as SettingsData } from '../types';
 
 interface Props {
@@ -17,6 +18,7 @@ const GAME_START_OPTIONS: Array<{ value: GameStartAction; label: string }> = [
 export function Settings({ appVersion, onError }: Props) {
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [autostart, setAutostart] = useState<boolean | null>(null);
+  const { account, logout } = useAuth();
 
   useEffect(() => {
     let disposed = false;
@@ -71,6 +73,25 @@ export function Settings({ appVersion, onError }: Props) {
       <h1 id="settings-title" className="settings__title">
         Einstellungen
       </h1>
+
+      <div className="settings__group">
+        <h2 className="settings__heading">Konto</h2>
+        <div className="settings__row settings__row--static">
+          <span className="settings__text">
+            <span className="settings__label">Angemeldet als {account.displayName ?? account.username}</span>
+            <span className="settings__hint">
+              {account.offline
+                ? 'Offline: Die Anmeldung wird bestätigt, sobald der Launcher wieder eine Verbindung hat.'
+                : `Grimoire-Konto ${account.username}`}
+            </span>
+          </span>
+          <span className="settings__actions">
+            <button type="button" className="btn" onClick={() => void logout().catch((err) => onError(errorMessage(err)))}>
+              Abmelden
+            </button>
+          </span>
+        </div>
+      </div>
 
       <div className="settings__group">
         <h2 className="settings__heading">Start und Fenster</h2>

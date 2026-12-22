@@ -119,3 +119,8 @@ export interface Settings {
   /** Desktop-Benachrichtigungen über neue Versionen (nur bei nicht fokussiertem Fenster). */
   notifications: boolean;
 }
+
+/** Zustand der Kontoanmeldung (ohne Token: die bleiben im Backend). */
+export type AuthStatus =
+  | { state: 'signedOut'; reason?: 'expired' | 'offlineExpired' | null }
+  | { state: 'signedIn'; username: string; displayName: string | null; offline: boolean };
