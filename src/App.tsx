@@ -9,13 +9,14 @@ import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { SkeletonGrid } from './components/Skeleton';
-import { LibraryIcon, SettingsIcon, StoreIcon } from './components/Icons';
+import { LibraryIcon, SettingsIcon, ShopIcon, StoreIcon } from './components/Icons';
 import { Store } from './components/Store';
 import { Settings } from './components/Settings';
+import { SHOP_PURCHASES_ENABLED, SHOP_VISIBLE, ShopPage, shopApi } from './features/shop';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
-type Tab = 'library' | 'store' | 'settings';
+type Tab = 'library' | 'store' | 'shop' | 'settings';
 
 function App() {
   const [tab, setTab] = useState<Tab>('library');
@@ -293,6 +294,19 @@ function App() {
           >
             <StoreIcon /> Store
           </button>
+          {SHOP_VISIBLE && (
+            <button
+              type="button"
+              className={`nav-btn ${tab === 'shop' ? 'nav-btn--active' : ''}`}
+              aria-current={tab === 'shop' ? 'page' : undefined}
+              onClick={() => {
+                setTab('shop');
+                setSelectedId(null);
+              }}
+            >
+              <ShopIcon /> Shop
+            </button>
+          )}
           <button
             type="button"
             className={`nav-btn ${tab === 'settings' ? 'nav-btn--active' : ''}`}
@@ -337,6 +351,8 @@ function App() {
           <SkeletonGrid label="Bibliothek wird geladen…" />
         ) : tab === 'settings' ? (
           <Settings appVersion={appVersion} onError={setError} />
+        ) : tab === 'shop' && SHOP_VISIBLE ? (
+          <ShopPage api={shopApi} purchasesEnabled={SHOP_PURCHASES_ENABLED} online onError={setError} />
         ) : tab === 'store' ? (
           <Store
             games={games}

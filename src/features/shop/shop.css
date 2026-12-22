@@ -1,0 +1,104 @@
+/* Shop-Modul: nutzt nur die Design-Tokens aus App.css, keine eigenen Farben außer den Platzhalterbildern. */
+.shop {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-5);
+  max-width: 1100px;
+}
+.shop__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.8rem;
+  color: var(--text);
+}
+.shop__sub {
+  margin: var(--space-2) 0 0;
+  color: var(--muted);
+  max-width: 60ch;
+  line-height: 1.5;
+}
+.shop__notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  color: var(--warning);
+}
+.shop__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.shop__grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--space-4);
+}
+.shop-card {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.shop-card:hover {
+  border-color: var(--border-hover);
+}
+.shop-card__art {
+  height: 130px;
+  display: flex;
+  align-items: flex-end;
+  padding: var(--space-3);
+}
+.shop-card__game {
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.shop-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+.shop-card__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--accent);
+}
+.shop-card__desc {
+  margin: 0;
+  color: var(--text-body);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.shop-card__list {
+  margin: 0;
+  padding-left: 1.1em;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.shop-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+.shop-card__price {
+  font-weight: 700;
+  color: var(--text);
+}
+.shop-card__owned {
+  color: var(--success);
+  font-size: var(--text-sm);
+}

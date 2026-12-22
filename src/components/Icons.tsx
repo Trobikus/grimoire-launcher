@@ -37,6 +37,14 @@ export const StoreIcon = (p: SVGProps<SVGSVGElement>) => (
   </Icon>
 );
 
+/** Shop: Edelstein. */
+export const ShopIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M6 4h12l3 5-9 11L3 9l3-5Z" />
+    <path d="M3 9h18M9 4l3 5 3-5M12 9v11" />
+  </Icon>
+);
+
 /** Einstellungen: drei Regler. */
 export const SettingsIcon = (p: SVGProps<SVGSVGElement>) => (
   <Icon {...p}>

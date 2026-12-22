@@ -1,47 +1,51 @@
 # Spiel-Anmeldung: Launcher-Seite und Protokoll
 
-Stand: 2026-12-22 · Status: **Entwurf, im Launcher noch nicht umgesetzt** (dieser PR enthält nur Dokument und Prüfbibliothek).
-Gesamtkonzept, Entscheidungen G-1 bis G-9, Endpunkte und Bedrohungen: `docs/GRIMOIRE_GAME_LOGIN.md` im Repo `Grimoire-Interactive-Studio/Grimoire-Website`.
+Stand: 2026-12-22 · Status: **Entwurf, die Spielstart-Seite im Launcher ist noch nicht umgesetzt.** Dieser PR enthält Dokument, Prüfbibliothek und eine **abgeschaltete** Shopseite (Vorschau).
+Gesamtkonzept, Entscheidungen G-1 bis G-10, Endpunkte und Bedrohungen: `docs/GRIMOIRE_GAME_LOGIN.md` im Repo `Grimoire-Interactive-Studio/Grimoire-Website` (PR #48). Shop: `docs/GRIMOIRE_SHOP_MODULE.md` dort.
 Baut auf `docs/LAUNCHER_LOGIN.md` (PR #32) auf.
 
-## 1. Wie das Token vom Launcher ans Spiel geht
+## 1. Worum es geht
 
-Der Launcher gibt dem Spiel **nie** sein Zugriffs- oder Erneuerungstoken, sondern ein eigenes **Spiel-Token** (1 h, nur für dieses Spiel, nur für die Besitzprüfung).
+Die Spiele sind **kostenlos**, starten aber **nur mit Grimoire-Konto, ohne Gastmodus**, damit Spielstände und Käufe dem spielenden Konto zugeordnet werden. Es gibt keine Besitzprüfung. Das Spiel fragt nur: „Welches Konto spielt mich?“
+
+## 2. Wie das Token vom Launcher ans Spiel geht
+
+Der Launcher gibt dem Spiel **nie** sein Zugriffs- oder Erneuerungstoken, sondern ein eigenes **Spiel-Token** (1 h, nur für dieses Spiel, nur für diese Abfrage).
 
 Beim Start eines Spiels (`launch_game` in `commands.rs`):
 
-1. Hat das Spiel eine `product_id` (neues optionales Feld im Katalog; Beispiel `grimoire.ashen-crown`)? Selbst hinzugefügte Spiele haben keine und starten wie bisher ohne Token.
-2. `AuthService::status()` muss angemeldet sein, sonst Fehlermeldung „Bitte anmelden“ (die Sperre `AuthGate` verhindert das ohnehin).
+1. Hat das Spiel eine `product_id` (neues Feld im Katalog, z. B. `grimoire.ashen-crown`)? Selbst hinzugefügte Spiele haben keine und starten wie bisher.
+2. `AuthService::status()` muss angemeldet sein, sonst Meldung „Bitte melde dich an“ (die Sperre `AuthGate` verhindert das ohnehin).
 3. `POST /api/account/game-tokens` mit dem Zugriffstoken, Body `{ "productId": … }`:
-   - 200: Token in den Speicher des Launchers, nicht auf die Platte.
-   - 403 `not_entitled`: Spiel startet nicht, Meldung „Dieses Konto besitzt das Spiel nicht“ mit Link zum Konto.
-   - Netz fehlt: nur wenn die letzte erfolgreiche Token-Ausgabe für dieses Spiel höchstens **72 h** zurückliegt, startet das Spiel ohne Token mit `GRIMOIRE_OFFLINE_UNTIL`. Der Zeitpunkt der letzten Ausgabe steht pro Spiel im Launcher-Speicher (Spielstand-Datei, kein Geheimnis).
+   - 200 `{ gameToken, expiresIn, productId, playerId }`: Token nur im Speicher des Launchers; `playerId` (kein Geheimnis) pro Spiel im Launcher-Speicher merken.
+   - Netz fehlt: nur wenn der Launcher selbst noch innerhalb seiner Offline-Frist ist **und** für dieses Spiel eine gemerkte `playerId` aus den letzten **72 h** existiert, startet das Spiel ohne Token mit `GRIMOIRE_OFFLINE_UNTIL`. Sonst Fehlermeldung (Vorschaubild 03).
 4. Der Kindprozess bekommt **nur über seine Umgebung**:
 
    | Variable | Inhalt |
    |---|---|
    | `GRIMOIRE_GAME_TOKEN` | 43 Zeichen `A-Za-z0-9_-`, fehlt beim Offline-Start |
    | `GRIMOIRE_PRODUCT_ID` | Produkt, das der Launcher gestartet hat (Gegenprobe im Spiel) |
+   | `GRIMOIRE_PLAYER_ID` | 32 Hex-Zeichen, pseudonym |
    | `GRIMOIRE_OFFLINE_UNTIL` | nur beim Offline-Start: Ende der Erlaubnis in Millisekunden seit 1970 |
 
-   Umsetzung in `process::spawn_game`: vorher alle geerbten `GRIMOIRE_*` per `env_remove` löschen (der Launcher selbst wurde evtl. aus einem anderen Spiel gestartet), dann `Command::env` nur für diesen Kindprozess. **Nie** als Startargument (steht in der Prozessliste), nie in eine Datei, nie ins Log. Das Token-Feld im Rust-Typ bekommt ein `Debug`, das nichts ausgibt.
+   Umsetzung in `process::spawn_game`: vorher alle geerbten `GRIMOIRE_*` per `env_remove` löschen, dann `Command::env` nur für diesen Kindprozess. **Nie** als Startargument (steht in der Prozessliste), nie in eine Datei, nie ins Log. Das Token-Feld im Rust-Typ bekommt ein `Debug`, das nichts ausgibt.
 
-Der Launcher ändert beim Start eines Spiels sonst nichts: Spielzeit, Prozessüberwachung und Fenster bleiben wie sie sind.
+Spielzeit, Prozessüberwachung und Fenster bleiben wie sie sind.
 
-## 2. Protokoll für jede Engine (Unity, Godot, Unreal, eigene)
+## 3. Protokoll für jede Engine (Unity, Godot, Unreal, eigene)
 
-Beide aktuellen Spiele (Ashen Crown, Archiv des Vergessens 2) sind Tauri-2-Anwendungen mit Web-Oberfläche: dort reicht die TypeScript-Bibliothek in `sdk/game-auth/`. Für andere Engines ist das Protokoll klein genug, es in einer Stunde nachzubauen:
+Beide aktuellen Spiele (Ashen Crown, Archiv des Vergessens 2) sind Tauri-2-Anwendungen mit Web-Oberfläche: dort reicht die TypeScript-Bibliothek in `sdk/game-auth/`. Für andere Engines ist das Protokoll klein:
 
-1. Beim Start `GRIMOIRE_GAME_TOKEN`, `GRIMOIRE_PRODUCT_ID`, `GRIMOIRE_OFFLINE_UNTIL` aus der Umgebung lesen. Token ungültig oder fehlt und kein gültiger Offline-Start: Spiel entscheidet (siehe G-9).
-2. `GET https://grimoire-interactive.de/api/account/game-entitlement` mit `Authorization: Bearer <Token>`. Nur `https`, **keine Weiterleitungen**, keine Cookies, Zeitlimit 8 s. Adresse fest im Spiel, nicht aus der Umgebung.
-3. Antwort 200: `owned` ist `true` **und** `productId` ist die eigene ID, sonst ablehnen. `recheckSeconds` und `offlineGraceSeconds` auf 1 bis 60 min begrenzen. `playerId` (32 Hex) ist die pseudonyme Spieler-ID dieses Spiels.
-4. Antwort 403 `not_entitled` oder 401 `invalid_token`: Spiel beenden bzw. sperren. 401 `token_expired`: wenn der Start schon bestätigt wurde, weiterspielen und nicht mehr nachfragen, sonst über den Launcher neu starten.
-5. Netzfehler, Zeitüberschreitung, 429, 5xx: **kein Urteil**. Weiterspielen bis `offlineGraceSeconds` nach der letzten Bestätigung, dann Speichern und Pausieren.
+1. Beim Start `GRIMOIRE_GAME_TOKEN`, `_PRODUCT_ID`, `_PLAYER_ID`, `_OFFLINE_UNTIL` aus der Umgebung lesen. Kein Token und kein gültiger Offline-Start (Produkt stimmt, `PLAYER_ID` gesetzt, Frist nicht abgelaufen): **Spiel sperren**, Hinweis „Bitte über den Launcher anmelden“.
+2. `GET https://grimoire-interactive.de/api/account/game-session` mit `Authorization: Bearer <Token>`. Nur `https`, **keine Weiterleitungen**, keine Cookies, Zeitlimit 8 s. Adresse fest im Spiel.
+3. 200: `productId` ist die eigene ID und `playerId` hat 32 Hex-Zeichen, sonst ablehnen. `recheckSeconds` und `offlineGraceSeconds` auf 1 bis 60 min begrenzen. `playerId` ordnet Spielstände zu.
+4. 401 `invalid_token`: Anmeldung beendet, Spiel sperren (Fortschritt vorher speichern). 401 `token_expired`: wenn der Start schon bestätigt wurde, weiterspielen und nicht mehr nachfragen, sonst über den Launcher neu starten.
+5. Netzfehler, Zeitüberschreitung, 429, 5xx: **kein Urteil**. Weiterspielen bis `offlineGraceSeconds` nach der letzten Bestätigung, dann speichern und pausieren. **Käufe nie offline.**
 6. Alle `recheckSeconds` wiederholen. Das Token nie loggen, nie speichern, nicht an Unterprozesse weitergeben.
 
-## 3. Einbindung in ein Tauri-Spiel
+## 4. Einbindung in ein Tauri-Spiel
 
-Bibliothek: `sdk/game-auth/` (TypeScript, keine Abhängigkeiten, nur `fetch`). Kopieren oder per Git-Abhängigkeit einbinden; die Datei `src/index.ts` genügt.
+Bibliothek: `sdk/game-auth/` (TypeScript, keine Abhängigkeiten, nur `fetch`). Die Datei `src/index.ts` genügt.
 
 Rust-Seite (`src-tauri/src/main.rs` des Spiels): die Umgebung **früh lesen und dem Webview einmalig geben**.
 
@@ -50,7 +54,7 @@ use std::sync::Mutex;
 use tauri::State;
 
 #[derive(serde::Serialize, Default)]
-struct LaunchContext { token: Option<String>, product_id: Option<String>, offline_until: Option<u64> }
+struct LaunchContext { token: Option<String>, product_id: Option<String>, player_id: Option<String>, offline_until: Option<u64> }
 
 struct Launch(Mutex<Option<LaunchContext>>);
 
@@ -63,6 +67,7 @@ fn main() {
     let ctx = LaunchContext {
         token: std::env::var("GRIMOIRE_GAME_TOKEN").ok(),
         product_id: std::env::var("GRIMOIRE_PRODUCT_ID").ok(),
+        player_id: std::env::var("GRIMOIRE_PLAYER_ID").ok(),
         offline_until: std::env::var("GRIMOIRE_OFFLINE_UNTIL").ok().and_then(|v| v.parse().ok()),
     };
     tauri::Builder::default()
@@ -77,32 +82,37 @@ Webview-Seite:
 
 ```ts
 import { invoke } from '@tauri-apps/api/core'
-import { EntitlementGuard } from '../sdk/game-auth/src/index.ts'
+import { AccountGuard } from '../sdk/game-auth/src/index.ts'
 
-const raw = await invoke<{ token: string | null; product_id: string | null; offline_until: number | null }>('grimoire_launch_context')
-const guard = new EntitlementGuard({
+const raw = await invoke<{ token: string | null; product_id: string | null; player_id: string | null; offline_until: number | null }>('grimoire_launch_context')
+const guard = new AccountGuard({
   productId: 'grimoire.ashen-crown', // fest im Spiel
-  launch: { token: raw.token, productId: raw.product_id, offlineUntil: raw.offline_until },
-  onChange: (s) => { if (s.status === 'denied') showLockedScreen(s.reason) },
+  launch: { token: raw.token, productId: raw.product_id, playerId: raw.player_id, offlineUntil: raw.offline_until },
+  onChange: () => { if (!guard.canPlay) showLockedScreen(guard.state) },
 })
 await guard.start()   // erste Prüfung, danach alle ~15 min
-if (!guard.canPlay) showLockedScreen(guard.state)
+// Spielstände: guard.playerId; Shop und Cloud nur wenn guard.canPurchase
 ```
 
-Die Tauri-Webview ruft den Worker über CORS auf (der Prüfpunkt erlaubt das). Wer lieber ohne CORS arbeitet, übergibt `fetch:` aus `@tauri-apps/plugin-http`.
+Die Tauri-Webview ruft den Worker über CORS auf (der Prüfpunkt erlaubt das). Ohne CORS: `fetch:` aus `@tauri-apps/plugin-http` übergeben.
 
-Ohne Launcher (Browser-Fassung, `npm run dev`): `guard.state` ist `denied(not_launched)`. Ob das ein Spielverbot ist, entscheidet das Spiel (G-9).
+Die Browser-Fassung von Ashen Crown hat keinen Launcher und bekommt kein Spiel-Token (offene Entscheidung G-10).
 
-## 4. Tests und Grenzen
+## 5. Shopseite (Vorschau, abgeschaltet)
 
-`cd sdk/game-auth && npm install && npm test` (14 Tests, Node 22): Umgebung lesen, nur `https`, nur Bearer ohne Weiterleitung, alle Urteile (`not_entitled`, `invalid_token`, `token_expired`, falsches Produkt, kaputte Antwort), Offline-Frist samt Ablauf und Erholung, Begrenzung der Servervorgaben, `stop()` löscht das Token.
+`src/features/shop/` ist ein in sich geschlossenes Modul: Typen und die Schnittstelle `ShopApi`, Beispieldaten, Seite, Stil. `App.tsx` kennt nur `features/shop/index.ts`. Der Navigationseintrag erscheint nur bei `VITE_SHOP=1` beim Bau (Release-Builds setzen das nicht), und **Kaufen ist aus** (`SHOP_PURCHASES_ENABLED = false`). Es gibt keinen Netzwerkzugriff und keine Zahlungsdaten im Launcher: Kauf bedeutet später „Bezahlseite im Systembrowser öffnen“. Echte Umsetzung der `ShopApi` und Worker-Teil: `GRIMOIRE_SHOP_MODULE.md`.
 
-**Nicht geprüft:** Start eines echten Spiels durch den Launcher (Launcher-Seite fehlt noch), Webview-CORS unter Windows, Zusammenspiel mit dem echten Worker (nicht deployt).
+## 6. Tests und Grenzen
 
-Grenze: Die Prüfung ist Bedienführung, kein Kopierschutz (L-7). Wer die Spieldatei ändern kann, kann die Prüfung entfernen. Echten Schutz bieten nur serverseitige Inhalte (Download-Berechtigung, Online-Dienste).
+`cd sdk/game-auth && npm install && npm test` (14 Tests, Node 22): Umgebung lesen, nur `https`, nur Bearer ohne Weiterleitung, Sperre ohne Token, Offline-Start nur mit Frist, Produkt und Spieler-ID, Abmeldung, Token abgelaufen, Offline-Frist samt Ablauf und Erholung, Begrenzung der Servervorgaben, `stop()` löscht das Token. `npx tsc --noEmit` im Launcher ist sauber.
 
-## 5. Offen / nächste Schritte
+**Nicht geprüft:** Start eines echten Spiels durch den Launcher (fehlt noch), Webview-CORS unter Windows, Zusammenspiel mit dem echten Worker (nicht deployt), Shop gegen einen Server.
 
-1. Launcher: `product_id` im Katalog (`Trobikus/launcher-catalog` und eingebauter Katalog), `AuthService::game_token()`, `spawn_game` mit Umgebung, Offline-Speicher, Meldungen in der Oberfläche, Rust-Tests (Umgebung enthält nur die drei Variablen, Token nie im Debug-Text).
+Grenze: Die Sperre ist Bedienführung, kein Kopierschutz (L-7). Echten Schutz bieten nur serverseitige Funktionen (Cloud-Speicher, Käufe prüfen das Konto immer serverseitig).
+
+## 7. Offen / nächste Schritte
+
+1. Launcher: `product_id` im Katalog, `AuthService::game_token()`, `spawn_game` mit Umgebung, Offline-Speicher, Meldungen, Rust-Tests (Umgebung enthält nur die vier Variablen, Token nie im Debug-Text).
 2. CI: `sdk/game-auth` in `ci.yml` aufnehmen (`npm test`, `tsc`).
-3. Spiele: Prüfung einbauen und entscheiden, was ohne Launcher passiert.
+3. Spiele: Bibliothek einbauen und Sperrbild zeigen.
+4. Shop: siehe Shop-Dokument (Geschäftsgrundlage ändern, Zahlungsanbieter wählen).
