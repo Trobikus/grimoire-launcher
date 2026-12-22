@@ -251,7 +251,7 @@ export class AccountGuard {
     } catch {
       /* handled by status below */
     }
-    const error = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).error : undefined
+    const error = body !== null && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
 
     if (res.status === 200) return this.accept(body)
     if (res.status === 401 && error === 'token_expired') {
