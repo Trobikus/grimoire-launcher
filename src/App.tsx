@@ -35,6 +35,13 @@ function App() {
   const gamesRef = useRef<Game[]>([]);
   gamesRef.current = games;
 
+  // Fehlermeldungen blenden sich nach einer Weile selbst aus.
+  useEffect(() => {
+    if (!error) return;
+    const t = window.setTimeout(() => setError(null), 12000);
+    return () => window.clearTimeout(t);
+  }, [error]);
+
   const refresh = useCallback(async () => {
     const [list, session] = await Promise.all([api.listGames(), api.getTracking()]);
     setGames(list);

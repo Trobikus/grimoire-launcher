@@ -920,8 +920,9 @@ button {
 }
 
 .alert--toast {
+  /* unten rechts: oben rechts liegt der Knopf „Spiel hinzufügen“ */
   position: fixed;
-  top: 20px;
+  bottom: 24px;
   right: 32px;
   z-index: 60;
   display: flex;
