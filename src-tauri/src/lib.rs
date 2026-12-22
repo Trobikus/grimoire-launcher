@@ -4,6 +4,7 @@ mod archive;
 mod auth;
 mod catalog;
 mod commands;
+mod game_session;
 mod github;
 mod install;
 mod model;
@@ -95,6 +96,9 @@ pub fn run() {
                 drop(st);
                 commands::handle_outcome(app.handle(), &state, outcome);
             }
+
+            // Offline-Gedächtnis für Spielstarts (ohne Geheimnisse, siehe game_session.rs).
+            app.manage(game_session::GameSessionState(Arc::new(game_session::OfflineMemory::open(&data_dir))));
 
             // Kontoanmeldung: Token liegen im Anmeldedatenspeicher des Betriebssystems, nie in der Weboberfläche.
             let auth_client = auth::AuthClient::new(&auth::base_url())?;

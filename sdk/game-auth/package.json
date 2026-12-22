@@ -1,0 +1,18 @@
+{
+  "name": "@grimoire/game-auth",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prüft in einem Spiel, ob das über den Grimoire Launcher angemeldete Konto das Spiel besitzt (Entwurf).",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "license": "UNLICENSED",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.6.3"
+  }
+}
