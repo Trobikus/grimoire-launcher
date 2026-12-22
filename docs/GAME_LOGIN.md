@@ -96,7 +96,7 @@ await guard.start()   // erste Prüfung, danach alle ~15 min
 
 Die Tauri-Webview ruft den Worker über CORS auf (der Prüfpunkt erlaubt das). Ohne CORS: `fetch:` aus `@tauri-apps/plugin-http` übergeben.
 
-Die Browser-Fassung von Ashen Crown hat keinen Launcher und bekommt kein Spiel-Token (offene Entscheidung G-10).
+Die Browser-Fassung von Ashen Crown entfällt (Entscheidung des Eigentümers, G-10): Spiele laufen nur noch über den Launcher, eine Browser-Anmeldung wird nicht gebraucht.
 
 ## 5. Shopseite (Vorschau, abgeschaltet)
 
