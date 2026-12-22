@@ -273,7 +273,7 @@ export class AccountGuard {
   }
 
   private accept(body: unknown): GuardState {
-    const b = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+    const b = body !== null && typeof body === 'object' ? (body as { productId?: unknown; playerId?: unknown; recheckSeconds?: unknown; offlineGraceSeconds?: unknown }) : {}
     if (b.productId !== this.productId || typeof b.playerId !== 'string' || !PLAYER_SHAPE.test(b.playerId)) {
       return this.set({ status: 'denied', reason: b.productId !== undefined && b.productId !== this.productId ? 'product_mismatch' : 'bad_response' })
     }
