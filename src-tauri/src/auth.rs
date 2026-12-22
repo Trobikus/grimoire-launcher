@@ -222,6 +222,34 @@ struct MeAccount {
 
 /// Ergebnis einer Erneuerung: abgelehnt (Sitzung ist vorbei) oder nur nicht erreichbar (offline, Serverfehler, Limit).
 #[derive(Debug)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameTokenResponse {
+    game_token: String,
+    player_id: String,
+}
+
+/// Ergebnis von `POST /api/account/game-tokens`. Das Token geht nur in die Umgebung des gestarteten Spiels.
+pub struct IssuedGameToken {
+    pub token: String,
+    pub player_id: String,
+}
+
+impl std::fmt::Debug for IssuedGameToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedGameToken").field("token", &"[verborgen]").field("player_id", &self.player_id).finish()
+    }
+}
+
+/// Warum kein Spiel-Token geholt werden konnte.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GameTokenError {
+    /// Keine gültige Anmeldung (abgemeldet, abgelaufen, widerrufen).
+    NotSignedIn,
+    /// Server nicht erreichbar oder vorübergehend gestört.
+    Unavailable(String),
+}
+
 pub enum ServerError {
     Rejected,
     Unavailable(String),
@@ -294,6 +322,32 @@ impl AuthClient {
             s if s.is_success() => {
                 let me: MeResponse = sent.json().map_err(|e| ServerError::Unavailable(format!("Ungültige Antwort: {e}")))?;
                 Ok((me.account.username, me.account.display_name))
+            }
+            reqwest::StatusCode::UNAUTHORIZED => Err(ServerError::Rejected),
+            s => Err(ServerError::Unavailable(format!("Server antwortete mit {s}"))),
+        }
+    }
+
+    /// Holt das Spiel-Token für ein Spiel (siehe docs/GAME_LOGIN.md). Liefert Token und pseudonyme Spieler-ID.
+    pub fn game_token(&self, access_token: &str, product_id: &str) -> Result<IssuedGameToken, ServerError> {
+        let sent = self
+            .http
+            .post(format!("{}/api/account/game-tokens", self.base))
+            .bearer_auth(access_token)
+            .json(&serde_json::json!({ "productId": product_id }))
+            .send()
+            .map_err(|e| ServerError::Unavailable(e.to_string()))?;
+        match sent.status() {
+            s if s.is_success() => {
+                let body: GameTokenResponse = sent.json().map_err(|e| ServerError::Unavailable(format!("Ungültige Antwort: {e}")))?;
+                // Beide Werte landen in der Umgebung eines fremden Prozesses: nur die erwartete Form durchlassen.
+                let token_ok = body.game_token.len() == 43 && body.game_token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                let player_ok = body.player_id.len() == 32 && body.player_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if token_ok && player_ok {
+                    Ok(IssuedGameToken { token: body.game_token, player_id: body.player_id })
+                } else {
+                    Err(ServerError::Unavailable("Ungültige Antwort: Spiel-Token hat eine unerwartete Form".into()))
+                }
             }
             reqwest::StatusCode::UNAUTHORIZED => Err(ServerError::Rejected),
             s => Err(ServerError::Unavailable(format!("Server antwortete mit {s}"))),
@@ -468,6 +522,22 @@ impl AuthService {
                     AuthStatus::SignedOut { reason: Some(SignedOutReason::OfflineExpired) }
                 }
             }
+        }
+    }
+
+    /// Spiel-Token für ein Spiel: erneuert bei Bedarf zuerst die Anmeldung, dann holt es das Token. Blockiert (Netzwerk).
+    pub fn issue_game_token(&self, product_id: &str, now_ms: i64) -> Result<IssuedGameToken, GameTokenError> {
+        match self.status(now_ms) {
+            AuthStatus::SignedOut { .. } => return Err(GameTokenError::NotSignedIn),
+            AuthStatus::SignedIn { offline: true, .. } => return Err(GameTokenError::Unavailable("Der Launcher ist offline.".into())),
+            AuthStatus::SignedIn { .. } => {}
+        }
+        let _op = lock(&self.op);
+        let Some(login) = self.current() else { return Err(GameTokenError::NotSignedIn) };
+        match self.client.game_token(&login.access_token, product_id) {
+            Ok(t) => Ok(t),
+            Err(ServerError::Rejected) => Err(GameTokenError::NotSignedIn),
+            Err(ServerError::Unavailable(why)) => Err(GameTokenError::Unavailable(why)),
         }
     }
 

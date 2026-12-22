@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     auth::{AuthService, AuthStatus},
+    game_session::{self, GameSessionState},
     github,
     install,
     model::*,
@@ -235,21 +236,48 @@ pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, id: String) ->
 }
 
 #[tauri::command]
-pub fn launch_game(app: AppHandle, state: State<'_, SharedState>, id: String) -> Result<RunningSession, String> {
+pub async fn launch_game(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    auth: State<'_, AuthState>,
+    sessions: State<'_, GameSessionState>,
+    id: String,
+) -> Result<RunningSession, String> {
+    // 1. Prüfen, ohne das Schloss lange zu halten (der nächste Schritt wartet auf das Netz).
+    let (game, product_id) = {
+        let st = lock(state.inner());
+        if st.tracker.active().is_some() {
+            return Err("Es wird bereits ein Spiel gespielt – schließe es zuerst.".into());
+        }
+        let game = st.store.game(&id).cloned().ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
+        if !std::path::Path::new(&game.exe_path).is_file() {
+            return Err(format!("Programmdatei nicht gefunden: {}", game.exe_path));
+        }
+        let product_id = game.repo.as_ref().and_then(|r| game_session::product_for_repo(&r.owner, &r.name));
+        (game, product_id)
+    };
+
+    // 2. Spiele des Kontosystems: Spiel-Token holen (oder Offline-Start prüfen). Ohne Anmeldung startet das Spiel nicht.
+    let launch = match product_id {
+        Some(product) => {
+            let service = auth.0.clone();
+            let memory = sessions.0.clone();
+            let prepared = tauri::async_runtime::spawn_blocking(move || game_session::prepare(&*service, &memory, product, timeutil::now_ms()))
+                .await
+                .map_err(|e| e.to_string())??;
+            Some(prepared)
+        }
+        None => None,
+    };
+    let env = launch.as_ref().map(game_session::GameLaunch::env).unwrap_or_default();
+
+    // 3. Starten und Messung beginnen.
     let running = {
         let mut st = lock(state.inner());
         if st.tracker.active().is_some() {
             return Err("Es wird bereits ein Spiel gespielt – schließe es zuerst.".into());
         }
-        let game = st
-            .store
-            .game(&id)
-            .cloned()
-            .ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
-        if !std::path::Path::new(&game.exe_path).is_file() {
-            return Err(format!("Programmdatei nicht gefunden: {}", game.exe_path));
-        }
-        let child = process::spawn_game(&game.exe_path, &game.args, &game.working_dir)
+        let child = process::spawn_game_with_env(&game.exe_path, &game.args, &game.working_dir, &env)
             .map_err(|err| format!("Spiel konnte nicht gestartet werden: {err}"))?;
         let pid = child.id();
         st.children.insert(pid, child);

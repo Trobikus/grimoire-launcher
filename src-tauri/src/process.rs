@@ -18,7 +18,19 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 /// Konsolenverbindung), damit es weiterläuft, wenn der Launcher geschlossen wird.
 /// Der zurückgegebene `Child`-Handle wird gehalten, um zuverlässig (ohne PID-Wiederverwendung)
 /// das Ende des Prozesses zu erkennen.
+#[cfg(test)]
 pub fn spawn_game(exe_path: &str, args: &str, working_dir: &str) -> io::Result<Child> {
+    spawn_game_with_env(exe_path, args, working_dir, &[])
+}
+
+/// Wie `spawn_game`, aber mit zusätzlichen Umgebungsvariablen **nur für den Kindprozess** (Spiel-Anmeldung, siehe
+/// docs/GAME_LOGIN.md). Geerbte `GRIMOIRE_*`-Variablen werden immer entfernt, damit ein Spiel nie die Anmeldung eines
+/// anderen erbt (der Launcher selbst kann aus einem Spiel heraus gestartet worden sein). Nie als Startargument.
+pub fn spawn_game_with_env(exe_path: &str, args: &str, working_dir: &str, env: &[(&str, String)]) -> io::Result<Child> {
+    build_command(exe_path, args, working_dir, env).spawn()
+}
+
+fn build_command(exe_path: &str, args: &str, working_dir: &str, env: &[(&str, String)]) -> Command {
     let exe = Path::new(exe_path);
     let cwd = if working_dir.trim().is_empty() {
         exe.parent()
@@ -28,6 +40,14 @@ pub fn spawn_game(exe_path: &str, args: &str, working_dir: &str) -> io::Result<C
         PathBuf::from(working_dir.trim())
     };
     let mut cmd = Command::new(exe);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().to_ascii_uppercase().starts_with("GRIMOIRE_") {
+            cmd.env_remove(&key);
+        }
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
     cmd.args(split_args(args))
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -35,7 +55,7 @@ pub fn spawn_game(exe_path: &str, args: &str, working_dir: &str) -> io::Result<C
         .stderr(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    cmd.spawn()
+    cmd
 }
 
 /// Zustand einer gespeicherten Prozessreferenz.
@@ -242,6 +262,20 @@ pub fn split_args(input: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::build_command;
+
+    #[test]
+    fn game_gets_only_the_given_grimoire_variables_and_never_inherits_old_ones() {
+        // SAFETY (Test): nur für den Namen, den kein anderer Test benutzt.
+        unsafe { std::env::set_var("GRIMOIRE_TEST_INHERITED", "x") };
+        let cmd = build_command("game.exe", "--a", "", &[("GRIMOIRE_GAME_TOKEN", "tok".to_string())]);
+        let envs: Vec<_> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        assert!(envs.contains(&("GRIMOIRE_GAME_TOKEN".into(), Some("tok".into()))));
+        assert!(envs.contains(&("GRIMOIRE_TEST_INHERITED".into(), None)), "geerbte GRIMOIRE_*-Variablen müssen entfernt werden");
+        assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("tok")), "das Token darf nie als Argument übergeben werden");
+        unsafe { std::env::remove_var("GRIMOIRE_TEST_INHERITED") };
+    }
+
     use super::*;
 
     #[test]
