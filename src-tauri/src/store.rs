@@ -399,11 +399,16 @@ impl Store {
     }
 }
 
+/// Ordner einer Programmdatei. Trennt bewusst selbst an `\` und `/`, damit ein Windows-Pfad auch
+/// auf anderen Plattformen (CI, Tests) richtig zerlegt wird; unter Windows ändert sich nichts.
 fn parent_dir(exe_path: &str) -> String {
-    Path::new(exe_path)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| ".".to_string())
+    match exe_path.rfind(['\\', '/']) {
+        None => ".".to_string(),
+        Some(0) => exe_path[..1].to_string(),
+        // Laufwerkswurzel („C:\spiel.exe“) behält den Trenner.
+        Some(i) if exe_path[..i].ends_with(':') => exe_path[..=i].to_string(),
+        Some(i) => exe_path[..i].to_string(),
+    }
 }
 
 /// Ein Migrationsschritt hebt das JSON von Version `n` auf `n + 1`.
@@ -516,6 +521,15 @@ mod tests {
 
     fn cleanup(dir: &Path) {
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parent_dir_splits_windows_and_unix_paths() {
+        assert_eq!(parent_dir(r"C:\Games\test.exe"), r"C:\Games");
+        assert_eq!(parent_dir(r"C:\test.exe"), r"C:\");
+        assert_eq!(parent_dir("/opt/spiel/run"), "/opt/spiel");
+        assert_eq!(parent_dir("/run"), "/");
+        assert_eq!(parent_dir("run.exe"), ".");
     }
 
     #[test]
