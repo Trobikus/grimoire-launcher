@@ -5,6 +5,11 @@
       "keyId": "grimoire-2027-a",
       "publisherId": "grimoire-interactive",
       "publicKey": "RiZl6E5YiBo+5t8PkCPoCzrreAaJ+wLZj2+o0pMECDU="
+    },
+    {
+      "keyId": "grimoire-2027-b",
+      "publisherId": "grimoire-interactive",
+      "publicKey": "KSNowCZcHWh9YUUectPmyT7iV3vGuavcqPIuiahshLo="
     }
   ],
   "publishers": [

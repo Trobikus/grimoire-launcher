@@ -18,6 +18,8 @@
 
 ## Rotation
 
+Stand 2026-12-23: `grimoire-2027-b` kam zusätzlich dazu (THALMYRA wird damit signiert). `grimoire-2027-a` bleibt vertraut. Launcher bis 0.4.0 kennen nur `grimoire-2027-a`.
+
 Neuen Schlüssel mit neuer `keyId` aufnehmen und Launcher ausliefern; alten Schlüssel mit `validUntil` befristen (Überlappung, damit Altpakete verifizierbar bleiben). Danach neue Pakete nur noch mit dem neuen Schlüssel signieren und den alten Eintrag in einem späteren Launcher-Release entfernen.
 
 ## Widerruf
