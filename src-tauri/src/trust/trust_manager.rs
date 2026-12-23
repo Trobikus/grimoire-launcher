@@ -558,6 +558,9 @@ mod tests {
     fn builtin_config_parses_and_contains_no_private_material() {
         let m = TrustManager::builtin();
         assert!(m.publisher_authorizes("grimoire-interactive", "Trobikus", "ashen-crown"));
+        assert!(m.publisher_authorizes("grimoire-interactive", "Trobikus", "thalmyra"));
+        // Für neue Spiele gilt die Ausnahme für unsignierte Pakete nicht.
+        assert!(m.decide_unsigned("Trobikus", "thalmyra", 0).is_err());
         assert!(!m.publisher_authorizes("grimoire-interactive", "evil", "game"));
         assert!(
             !include_str!("trust_config.json")

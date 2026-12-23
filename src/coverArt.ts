@@ -1,10 +1,12 @@
 import ashenCrown from './assets/covers/ashen-crown.webp';
 import archiv from './assets/covers/archiv-des-vergessens.webp';
+import thalmyra from './assets/covers/thalmyra.webp';
 
-/** Mitgelieferte Cover (Key-Art von grimoire-interactive.de) für die eigenen Spiele. */
+/** Mitgelieferte Cover für die eigenen Spiele. */
 const BUNDLED: Array<{ match: RegExp; src: string }> = [
   { match: /ashen[\s_-]*crown/i, src: ashenCrown },
   { match: /archiv[\s_-]*des[\s_-]*vergessen/i, src: archiv },
+  { match: /thalmyra/i, src: thalmyra },
 ];
 
 /** Liefert das mitgelieferte Cover, wenn Titel oder Repo-Name zu einem bekannten Spiel passen. */

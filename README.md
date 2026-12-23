@@ -52,6 +52,7 @@ npm run build          # tsc + Vite-Production-Build
 Der Launcher bringt einen eingebauten Katalog für die Spiele von Grimoire Interactive mit:
 - **Ashen Crown** (`Trobikus/ashen-crown`): Automatische NSIS-Silent-Installation (`*-setup.exe` mit `/S` und `/D=`), findet die Spiel-EXE und räumt den Installer auf.
 - **Archiv des Vergessens** (`Trobikus/archiv-des-vergessens-2`): Portable ZIP ohne OS im Dateinamen über Asset-Muster `archiv-des-vergessens-2.zip`.
+- **THALMYRA** (`Trobikus/thalmyra`): Portable ZIP `thalmyra-windows-x64.zip`. Das Repo enthält nur die fertigen Versionen, der Quellcode liegt in einem privaten Repo. Pakete werden nur signiert installiert.
 
 Beim ersten Start (leere Bibliothek) öffnet sich direkt der Store-Tab. Ein Klick auf „Installieren“:
 1. legt den Bibliothekseintrag an,

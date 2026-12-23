@@ -11,7 +11,7 @@
     {
       "id": "grimoire-interactive",
       "name": "Grimoire Interactive",
-      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2"]
+      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2", "Trobikus/thalmyra"]
     }
   ],
   "revoked": { "keys": [], "packages": [] },

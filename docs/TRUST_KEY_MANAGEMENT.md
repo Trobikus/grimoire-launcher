@@ -28,5 +28,5 @@ Kompromittierter Schlüssel: `keyId` in `revoked.keys`, einzelne Pakete in `revo
 
 - Remote-Katalog muss eine signierte Hülle sein; Nutzlast `{ schemaVersion: 1, games: [{ publisherId, owner, name, title, description, assetPattern?, coverUrl? }] }`.
 - Validiert werden: Schemaversion, Bezeichner (`[A-Za-z0-9._-]`), eindeutige `owner/name`, Asset-Muster (`[A-Za-z0-9._+-]`), Cover nur `https` auf `raw.githubusercontent.com`, `objects.githubusercontent.com`, `grimoire-interactive.de`, Publisher↔Schlüssel↔Repo. **Ein einziger ungültiger Eintrag verwirft den ganzen Katalog.** Keine Pfade, keine Befehle.
-- Der bisherige unsignierte Katalog (JSON-Liste in `Trobikus/launcher-catalog`) wird **ignoriert**; es gilt der eingebaute Katalog (Ashen Crown, Archiv des Vergessens). Migration: Katalog mit `sign_tool` signieren und als Hülle unter derselben URL ablegen.
+- Der bisherige unsignierte Katalog (JSON-Liste in `Trobikus/launcher-catalog`) wird **ignoriert**; es gilt der eingebaute Katalog (Ashen Crown, Archiv des Vergessens, THALMYRA). Migration: Katalog mit `sign_tool` signieren und als Hülle unter derselben URL ablegen.
 - Ein signierter Katalog ersetzt nie die Paketprüfung.
