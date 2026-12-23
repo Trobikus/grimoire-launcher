@@ -16,7 +16,7 @@ Umgesetzt in `src-tauri/src/game_session.rs` (Entscheidung und Tests), `auth.rs`
 
 Beim Start eines Spiels:
 
-1. Die Produkt-ID kommt aus der GitHub-Quelle des Spiels (`product_for_repo`: `Trobikus/ashen-crown` → `grimoire.ashen-crown`, `Trobikus/archiv-des-vergessens-2` → `grimoire.archiv-des-vergessens`). Kein neues Feld im Katalog. Selbst hinzugefügte Spiele haben keine ID und starten wie bisher.
+1. Die Produkt-ID kommt aus der GitHub-Quelle des Spiels (`product_for_repo`: `Trobikus/ashen-crown` → `grimoire.ashen-crown`, `Trobikus/archiv-des-vergessens-2` → `grimoire.archiv-des-vergessens`, `Trobikus/thalmyra` → `grimoire.thalmyra`). Kein neues Feld im Katalog. Selbst hinzugefügte Spiele haben keine ID und starten wie bisher.
 2. `AuthService::status()` muss angemeldet sein, sonst Meldung „Bitte melde dich an“ (die Sperre `AuthGate` verhindert das ohnehin).
 3. `POST /api/account/game-tokens` mit dem Zugriffstoken, Body `{ "productId": … }`:
    - 200 `{ gameToken, expiresIn, productId, playerId }`: Token nur im Speicher des Launchers; `playerId` (kein Geheimnis) pro Spiel im Launcher-Speicher merken.

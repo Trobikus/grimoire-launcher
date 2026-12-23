@@ -26,6 +26,7 @@ pub fn product_for_repo(owner: &str, name: &str) -> Option<&'static str> {
     match (owner.to_ascii_lowercase().as_str(), name.to_ascii_lowercase().as_str()) {
         ("trobikus", "ashen-crown") => Some("grimoire.ashen-crown"),
         ("trobikus", "archiv-des-vergessens-2") => Some("grimoire.archiv-des-vergessens"),
+        ("trobikus", "thalmyra") => Some("grimoire.thalmyra"),
         _ => None,
     }
 }
@@ -181,6 +182,7 @@ mod tests {
     fn only_known_games_are_part_of_the_account_system() {
         assert_eq!(product_for_repo("Trobikus", "ashen-crown"), Some("grimoire.ashen-crown"));
         assert_eq!(product_for_repo("trobikus", "Archiv-des-Vergessens-2"), Some("grimoire.archiv-des-vergessens"));
+        assert_eq!(product_for_repo("Trobikus", "thalmyra"), Some("grimoire.thalmyra"));
         assert_eq!(product_for_repo("someone", "ashen-crown"), None);
         assert_eq!(product_for_repo("Trobikus", "other"), None);
     }

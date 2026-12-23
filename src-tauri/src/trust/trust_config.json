@@ -5,13 +5,18 @@
       "keyId": "grimoire-2027-a",
       "publisherId": "grimoire-interactive",
       "publicKey": "RiZl6E5YiBo+5t8PkCPoCzrreAaJ+wLZj2+o0pMECDU="
+    },
+    {
+      "keyId": "grimoire-2027-b",
+      "publisherId": "grimoire-interactive",
+      "publicKey": "KSNowCZcHWh9YUUectPmyT7iV3vGuavcqPIuiahshLo="
     }
   ],
   "publishers": [
     {
       "id": "grimoire-interactive",
       "name": "Grimoire Interactive",
-      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2"]
+      "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2", "Trobikus/thalmyra"]
     }
   ],
   "revoked": { "keys": [], "packages": [] },

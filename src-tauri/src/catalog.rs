@@ -1,6 +1,6 @@
 //! Katalog verfügbarer Spiele für den Store-Tab im Launcher.
 //!
-//! Enthält einen fest integrierten Startkatalog (Ashen Crown, Archiv des Vergessens)
+//! Enthält einen fest integrierten Startkatalog (Ashen Crown, Archiv des Vergessens, THALMYRA)
 //! und lädt optional zur Laufzeit eine `catalog.json` aus
 //! dem Repository `Trobikus/launcher-catalog` nach. Bei Netzwerkproblemen oder Fehlern
 //! fällt der Launcher geräuschlos auf den eingebauten Katalog zurück.
@@ -45,6 +45,14 @@ pub fn builtin_catalog() -> Vec<CatalogEntry> {
             description: "Ein atmosphärisches, hybrides Idle-RPG, das Erinnerung, Vergessen und Zeit in den Mittelpunkt stellt.".into(),
             asset_pattern: Some("archiv-des-vergessens-2.zip".into()),
             cover_url: Some("https://raw.githubusercontent.com/Trobikus/archiv-des-vergessens-2/main/docs/assets/banner.png".into()),
+        },
+        CatalogEntry {
+            owner: "Trobikus".into(),
+            name: "thalmyra".into(),
+            title: "THALMYRA".into(),
+            description: "Voxel-Fantasy-RPG in der dritten Person: eine endlose, veränderbare Welt mit Abbau, Handwerk, Kampf, Quests und Fraktionen.".into(),
+            asset_pattern: Some("thalmyra-windows-x64.zip".into()),
+            cover_url: Some("https://raw.githubusercontent.com/Trobikus/thalmyra/main/cover.png".into()),
         },
     ]
 }
@@ -307,15 +315,16 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_catalog_has_two_games() {
+    fn test_builtin_catalog_has_the_own_games() {
         let catalog = builtin_catalog();
-        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0].name, "ashen-crown");
         assert_eq!(catalog[1].name, "archiv-des-vergessens-2");
         assert_eq!(
             catalog[1].asset_pattern.as_deref(),
             Some("archiv-des-vergessens-2.zip")
         );
+        assert_eq!(catalog[2].name, "thalmyra");
     }
 
     #[test]
@@ -341,13 +350,13 @@ mod tests {
         ];
 
         let merged = merge_catalogs(builtin, remote);
-        assert_eq!(merged.len(), 3);
+        assert_eq!(merged.len(), 4);
         assert_eq!(merged[0].title, "Ashen Crown Remastered");
         assert_eq!(merged[0].description, "Updated description");
         assert_eq!(
             merged[0].asset_pattern.as_deref(),
             Some("ashen-crown-setup.exe")
         );
-        assert_eq!(merged[2].name, "new-adventure");
+        assert_eq!(merged[3].name, "new-adventure");
     }
 }
