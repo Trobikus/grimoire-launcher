@@ -67,6 +67,12 @@ jobs:
       - name: Frontend production build
         run: npm run build
 
+      # Spiel-Anmeldung (sdk/game-auth): ohne Abhängigkeiten, Node führt die TypeScript-Tests direkt aus.
+      - name: Tests der Spiel-Anmeldung
+        shell: bash
+        working-directory: sdk/game-auth
+        run: npm test
+
       - name: Rust clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
