@@ -20,6 +20,8 @@
 
 Stand 2026-12-23: `grimoire-2027-b` kam zusätzlich dazu (THALMYRA wird damit signiert). `grimoire-2027-a` bleibt vertraut. Launcher bis 0.4.0 kennen nur `grimoire-2027-a`.
 
+Stand 2026-12-29: Der private Schlüssel `grimoire-2027-a` ist nicht mehr auffindbar. Neue Spielpakete werden mit `grimoire-2027-c` signiert. Launcher ohne diesen Eintrag (bis 0.5.0) lehnen solche Pakete ab, daher Manifeste erst nach dem Launcher-Release veröffentlichen.
+
 Neuen Schlüssel mit neuer `keyId` aufnehmen und Launcher ausliefern; alten Schlüssel mit `validUntil` befristen (Überlappung, damit Altpakete verifizierbar bleiben). Danach neue Pakete nur noch mit dem neuen Schlüssel signieren und den alten Eintrag in einem späteren Launcher-Release entfernen.
 
 ## Widerruf
