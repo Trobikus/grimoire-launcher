@@ -22,6 +22,8 @@ Stand 2026-12-23: `grimoire-2027-b` kam zusätzlich dazu (THALMYRA wird damit si
 
 Stand 2026-12-29: Der private Schlüssel `grimoire-2027-a` ist nicht mehr auffindbar. Neue Spielpakete werden mit `grimoire-2027-c` signiert. Launcher ohne diesen Eintrag (bis 0.5.0) lehnen solche Pakete ab, daher Manifeste erst nach dem Launcher-Release veröffentlichen.
 
+Stand 2026-12-30: `grimoire-2027-a` ist widerrufen (`revoked.keys`), weil der private Schlüssel verloren ist und kein aktuelles Spielpaket mehr damit signiert ist. Der Katalog in `Trobikus/launcher-catalog` war zuletzt noch mit `a` signiert und muss mit `c` neu signiert werden, sonst gilt der eingebaute Katalog. `grimoire-2027-b` wird nicht mehr zum Signieren benutzt, bleibt aber vertraut, bis ein THALMYRA-Release mit `c` signiert ist (v0.4.8 trägt noch `b`); danach ebenfalls widerrufen.
+
 Neuen Schlüssel mit neuer `keyId` aufnehmen und Launcher ausliefern; alten Schlüssel mit `validUntil` befristen (Überlappung, damit Altpakete verifizierbar bleiben). Danach neue Pakete nur noch mit dem neuen Schlüssel signieren und den alten Eintrag in einem späteren Launcher-Release entfernen.
 
 ## Widerruf

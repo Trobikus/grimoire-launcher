@@ -562,6 +562,21 @@ mod tests {
         // Für neue Spiele gilt die Ausnahme für unsignierte Pakete nicht.
         assert!(m.decide_unsigned("Trobikus", "thalmyra", 0).is_err());
         assert!(!m.publisher_authorizes("grimoire-interactive", "evil", "game"));
+        // Der verlorene Schlüssel a ist widerrufen; b und c bleiben nutzbar.
+        let envelope = |key_id: &str| {
+            format!(r#"{{"payload":"{{}}","signature":{{"algorithm":"ed25519","keyId":"{key_id}","signature":"AA=="}}}}"#)
+        };
+        assert_eq!(
+            m.open_envelope(envelope("grimoire-2027-a").as_bytes(), 0).unwrap_err(),
+            TrustError::RevokedKey("grimoire-2027-a".into())
+        );
+        for key_id in ["grimoire-2027-b", "grimoire-2027-c"] {
+            assert_eq!(
+                m.open_envelope(envelope(key_id).as_bytes(), 0).unwrap_err(),
+                TrustError::InvalidSignature,
+                "{key_id} darf nicht widerrufen sein"
+            );
+        }
         assert!(
             !include_str!("trust_config.json")
                 .to_lowercase()

@@ -24,7 +24,7 @@
       "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2", "Trobikus/thalmyra"]
     }
   ],
-  "revoked": { "keys": [], "packages": [] },
+  "revoked": { "keys": ["grimoire-2027-a"], "packages": [] },
   "legacyUnsigned": {
     "repos": ["Trobikus/ashen-crown", "Trobikus/archiv-des-vergessens-2"],
     "validUntil": 1814313600
