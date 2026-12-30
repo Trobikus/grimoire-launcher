@@ -8,7 +8,9 @@
 - **Alle** Prüfungen laufen durch `trust::TrustManager` (Signatur, Schlüsselstatus, Widerruf, Publisher↔Schlüssel↔Repo, Plattform, Format, Größe, SHA-256). Der Installer ruft nur `verify_package`/`decide_unsigned` auf – und zwar *vor* dem Entpacken.
 - Der Launcher enthält nur öffentliche Schlüssel (`src-tauri/src/trust/trust_config.json`). Private Schlüssel gehören nie in ein Repository, nie in den Launcher.
 - Ein Paket mit Manifest, das nicht verifiziert, wird nie auf den „unsigniert“-Pfad zurückgestuft.
-- **Übergangsregel (vom Projektinhaber gewählt):** Für `Trobikus/ashen-crown` und `Trobikus/archiv-des-vergessens` sind unsignierte Pakete bis **2027-06-30** erlaubt (`legacyUnsigned.validUntil`). Danach und für alle anderen Repos gilt: unsigniert = abgelehnt. Folge: selbst hinzugefügte Repos ohne Manifest sind nicht mehr installierbar.
+- **Bindung an Spiel und Release:** `gameId` muss `owner/name` des Repos sein, aus dem installiert wird, und `version` muss dem Release-Tag entsprechen (ein führendes `v` zählt nicht). So lässt sich ein altes, gültig signiertes Paket nicht unter einem neuen Release oder bei einem anderen Spiel wieder einspielen.
+- **Kein Downgrade:** Ein Release, dessen Tag eindeutig älter ist als die installierte Version, wird nicht installiert (`install.rs`, `refuse_downgrade`). Bewusstes Zurückgehen: Spiel entfernen und neu installieren.
+- **Signaturpflicht ohne Ausnahme (Stand 2026-12-30):** Die Übergangsregel für unsignierte Pakete von `Trobikus/ashen-crown` und `Trobikus/archiv-des-vergessens-2` ist beendet (`legacyUnsigned.repos` ist leer), weil beide Spiele signierte Manifeste veröffentlichen. Unsigniert = abgelehnt, für alle Repos. Folge: Ein Release ohne `<asset>.manifest.json` ist nicht installierbar.
 
 ## Erstmalige Einrichtung (einmalig, offline beim Publisher)
 

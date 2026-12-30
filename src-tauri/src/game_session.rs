@@ -118,7 +118,7 @@ impl OfflineMemory {
         let mut map = self.lock();
         map.insert(product_id.to_string(), Remembered { player_id: player_id.to_string(), at: now_ms });
         if let Some(file) = &self.file
-            && let Err(e) = serde_json::to_string(&*map).map_err(|e| e.to_string()).and_then(|t| std::fs::write(file, t).map_err(|e| e.to_string()))
+            && let Err(e) = serde_json::to_string(&*map).map_err(|e| e.to_string()).and_then(|t| crate::fsutil::write_atomic(file, t.as_bytes()).map_err(|e| e.to_string()))
         {
             eprintln!("[game-session] {e}"); // nur Komfort: ohne die Datei gibt es keinen Offline-Start
         }

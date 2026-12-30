@@ -85,7 +85,7 @@ fn run_install(
     game_id: &str,
 ) -> Result<String, String> {
     // Spiel + Repo-Verknüpfung aus der Bibliothek lesen.
-    let repo: RepoLink = {
+    let (repo, installed_tag): (RepoLink, Option<String>) = {
         let st = crate::commands::lock(state);
         let game = st
             .store
@@ -95,13 +95,20 @@ fn run_install(
             .repo
             .clone()
             .ok_or("Dieses Spiel ist mit keinem GitHub-Repo verknüpft.")?;
-        repo.trimmed()
+        (
+            repo.trimmed(),
+            game.install.as_ref().map(|i| i.tag.clone()),
+        )
     };
 
     // Neueste Version frisch holen (kein Cache – kurz vor dem Download zählt Aktualität).
     // Die Asset-Auswahl passiert in github.rs; schlägt sie fehl, kommt eine klare Fehlermeldung zurück.
     let (release, asset, manifest_asset) =
         github::latest_with_manifest(&repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
+
+    // Nie auf eine ältere Version zurückfallen: Ein manipuliertes oder zurückgesetztes Release darf
+    // keine alte (womöglich verwundbare) Fassung über die installierte neuere legen.
+    refuse_downgrade(&release.tag, installed_tag.as_deref())?;
 
     // Erst vollständig herunterladen und prüfen – die alte Installation bleibt dabei
     // unangetastet, damit ein abgebrochenes oder beschädigtes Update nichts kaputt macht.
@@ -121,7 +128,13 @@ fn run_install(
 
     // Vertrauensprüfung (Signatur + Hash) – vor jedem Entpacken oder Ausführen. Bei Ablehnung wird
     // der Download verworfen und nichts an der bestehenden Installation geändert.
-    if let Err(err) = verify_trust(&repo, &asset, manifest_asset.as_ref(), &downloaded) {
+    if let Err(err) = verify_trust(
+        &repo,
+        &release.tag,
+        &asset,
+        manifest_asset.as_ref(),
+        &downloaded,
+    ) {
         let _ = fs::remove_dir_all(&download_dir);
         return Err(err);
     }
@@ -244,9 +257,21 @@ fn platform_name() -> &'static str {
     }
 }
 
+/// Lehnt ein Release ab, das eindeutig älter ist als die installierte Version.
+fn refuse_downgrade(offered_tag: &str, installed_tag: Option<&str>) -> Result<(), String> {
+    match installed_tag {
+        Some(installed) if crate::version::is_older(offered_tag, installed) => Err(format!(
+            "Das angebotene Release {offered_tag} ist älter als die installierte Version {installed} und wird nicht installiert. \
+             Wenn du bewusst zur älteren Version zurück möchtest, entferne das Spiel aus der Bibliothek und installiere es neu."
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Zentrale Vertrauensentscheidung für ein heruntergeladenes Paket (siehe `trust::TrustManager`).
 fn verify_trust(
     repo: &RepoLink,
+    release_tag: &str,
     asset: &github::AssetInfo,
     manifest: Option<&github::AssetInfo>,
     file: &Path,
@@ -260,6 +285,7 @@ fn verify_trust(
                 owner: &repo.owner,
                 name: &repo.name,
                 asset_name: &asset.name,
+                release_tag,
                 platform: platform_name(),
                 now,
             };
@@ -932,6 +958,15 @@ fn is_unix_executable(_path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_older_release_is_never_installed_over_a_newer_one() {
+        assert!(super::refuse_downgrade("v0.4.7", Some("v0.4.8")).is_err());
+        assert!(super::refuse_downgrade("v0.4.8", Some("v0.4.8")).is_ok(), "Neuinstallation derselben Version");
+        assert!(super::refuse_downgrade("v0.4.9", Some("v0.4.8")).is_ok());
+        assert!(super::refuse_downgrade("v0.1.0", None).is_ok(), "Erstinstallation");
+        assert!(super::refuse_downgrade("nightly", Some("v0.4.8")).is_ok(), "unlesbare Tags sperren nichts");
+    }
+
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {

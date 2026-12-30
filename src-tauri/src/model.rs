@@ -70,19 +70,27 @@ impl RepoLink {
         }
     }
 
-    /// Grundlegende Plausibilität: keine Leerzeichen, keine Schrägstriche,
-    /// „owner/name“ als GitHub-Pfad verwendbar.
+    /// Nur Bezeichner, die GitHub selbst zulässt: Buchstaben, Ziffern, `-`, `_`, `.`; nie `.`/`..` und nichts,
+    /// was den API-Pfad verlassen könnte (`/`, `?`, `#`, `%`, Leerzeichen).
     pub fn validate(&self) -> Result<(), String> {
         for (label, value) in [("Repo-Eigentümer", &self.owner), ("Repo-Name", &self.name)] {
             if value.is_empty() {
                 return Err(format!("{label} darf nicht leer sein."));
             }
-            if value.chars().any(|c| c.is_whitespace() || c == '/' || c == '\\') {
+            if !valid_repo_ident(value) {
                 return Err(format!("{label} enthält ungültige Zeichen: \"{value}\""));
             }
         }
         Ok(())
     }
+}
+
+/// Ist `s` als GitHub-Eigentümer oder Repo-Name verwendbar (und damit gefahrlos in einen API-Pfad einsetzbar)?
+pub fn valid_repo_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.starts_with('.')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,4 +181,23 @@ where
     D: Deserializer<'de>,
 {
     Option::<T>::deserialize(de).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_identifiers_cannot_leave_the_api_path() {
+        for good in ["Trobikus", "ashen-crown", "archiv-des-vergessens-2", "a.b_c"] {
+            assert!(valid_repo_ident(good), "{good}");
+        }
+        for bad in ["", ".", "..", ".github", "a/b", "a\\b", "a b", "a?b", "a#b", "a%2f", "ä", "x\n"] {
+            assert!(!valid_repo_ident(bad), "{bad:?}");
+        }
+        let link = |owner: &str, name: &str| RepoLink { owner: owner.into(), name: name.into(), asset_pattern: None };
+        assert!(link("Trobikus", "thalmyra").validate().is_ok());
+        assert!(link("..", "..").validate().is_err());
+        assert!(link("Trobikus", "x/../../users").validate().is_err());
+    }
 }
