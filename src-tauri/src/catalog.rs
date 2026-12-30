@@ -36,7 +36,7 @@ pub fn builtin_catalog() -> Vec<CatalogEntry> {
             title: "Ashen Crown".into(),
             description: "An incremental dark-fantasy idle RPG — 5 continents, 50 areas, a 217-node skill tree, a forge, and 12-slot combat.".into(),
             asset_pattern: None,
-            cover_url: Some("https://raw.githubusercontent.com/Trobikus/ashen-crown/main/app-icon.png".into()),
+            cover_url: None, // privates Repo: das Deckbild liegt dem Launcher bei
         },
         CatalogEntry {
             owner: "Trobikus".into(),
@@ -44,7 +44,7 @@ pub fn builtin_catalog() -> Vec<CatalogEntry> {
             title: "Archiv des Vergessens".into(),
             description: "Ein atmosphärisches, hybrides Idle-RPG, das Erinnerung, Vergessen und Zeit in den Mittelpunkt stellt.".into(),
             asset_pattern: Some("archiv-des-vergessens-2.zip".into()),
-            cover_url: Some("https://raw.githubusercontent.com/Trobikus/archiv-des-vergessens-2/main/docs/assets/banner.png".into()),
+            cover_url: None, // privates Repo: das Deckbild liegt dem Launcher bei
         },
         CatalogEntry {
             owner: "Trobikus".into(),

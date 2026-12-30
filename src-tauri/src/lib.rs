@@ -11,6 +11,7 @@ mod model;
 mod netguard;
 mod process;
 mod settings;
+mod source;
 mod store;
 mod timeutil;
 mod trust;

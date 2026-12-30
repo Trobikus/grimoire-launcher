@@ -19,6 +19,7 @@ use crate::{
     archive::{self, ArchiveLimits},
     github,
     model::RepoLink,
+    source,
 };
 
 /// Ereignisnamen für die Installation.
@@ -100,8 +101,11 @@ fn run_install(
 
     // Neueste Version frisch holen (kein Cache – kurz vor dem Download zählt Aktualität).
     // Die Asset-Auswahl passiert in github.rs; schlägt sie fehl, kommt eine klare Fehlermeldung zurück.
+    let auth = app.state::<crate::commands::AuthState>().0.clone();
     let (release, asset, manifest_asset) =
-        github::latest_with_manifest(&repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
+        source::latest_with_manifest(&auth, &repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
+    // Das Manifest VOR dem Paket laden: die Links der eigenen Ablage gelten nur wenige Minuten.
+    let manifest = manifest_asset.as_ref().map(|m| fetch_manifest(m, auth.base())).transpose()?;
 
     // Erst vollständig herunterladen und prüfen – die alte Installation bleibt dabei
     // unangetastet, damit ein abgebrochenes oder beschädigtes Update nichts kaputt macht.
@@ -121,7 +125,7 @@ fn run_install(
 
     // Vertrauensprüfung (Signatur + Hash) – vor jedem Entpacken oder Ausführen. Bei Ablehnung wird
     // der Download verworfen und nichts an der bestehenden Installation geändert.
-    if let Err(err) = verify_trust(&repo, &asset, manifest_asset.as_ref(), &downloaded) {
+    if let Err(err) = verify_trust(&repo, &asset, manifest.as_deref(), &downloaded) {
         let _ = fs::remove_dir_all(&download_dir);
         return Err(err);
     }
@@ -184,19 +188,20 @@ fn run_install(
     }
 }
 
-/// Lädt das (kleine) Manifest-Asset; nur HTTPS, nur GitHub-Hosts (auch bei Weiterleitungen), max. 64 KiB.
-fn fetch_manifest(asset: &github::AssetInfo) -> Result<Vec<u8>, String> {
+/// Lädt das (kleine) Manifest-Asset; nur HTTPS, nur GitHub-Hosts oder die eigene API (auch bei Weiterleitungen), max. 64 KiB.
+fn fetch_manifest(asset: &github::AssetInfo, api_base: &str) -> Result<Vec<u8>, String> {
     const MAX: usize = 64 * 1024;
-    fn allowed(url: &reqwest::Url) -> bool {
-        url.scheme() == "https"
-            && url.host_str().is_some_and(|h| {
-                h == "github.com"
-                    || h.ends_with(".github.com")
-                    || h.ends_with(".githubusercontent.com")
-            })
-    }
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() > 5 || !allowed(attempt.url()) {
+    let api = reqwest::Url::parse(api_base).map_err(|_| "Kontoadresse ungültig.".to_string())?.origin();
+    let allowed = move |url: &reqwest::Url| {
+        url.origin() == api
+            || (url.scheme() == "https"
+                && url.host_str().is_some_and(|h| {
+                    h == "github.com" || h.ends_with(".github.com") || h.ends_with(".githubusercontent.com")
+                }))
+    };
+    let redirects = allowed.clone();
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > 5 || !redirects(attempt.url()) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -207,7 +212,7 @@ fn fetch_manifest(asset: &github::AssetInfo) -> Result<Vec<u8>, String> {
         .parse()
         .map_err(|_| "Manifest-URL ungültig.".to_string())?;
     if !allowed(&url) {
-        return Err("Manifest-URL ist kein vertrauenswürdiger GitHub-Host.".into());
+        return Err("Manifest-URL ist kein vertrauenswürdiger Host.".into());
     }
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("Grimoire-Launcher/", env!("CARGO_PKG_VERSION")))
@@ -248,14 +253,13 @@ fn platform_name() -> &'static str {
 fn verify_trust(
     repo: &RepoLink,
     asset: &github::AssetInfo,
-    manifest: Option<&github::AssetInfo>,
+    manifest: Option<&[u8]>,
     file: &Path,
 ) -> Result<(), String> {
     let trust = crate::trust::TrustManager::builtin();
     let now = crate::timeutil::now_ms() / 1000;
     match manifest {
-        Some(m) => {
-            let bytes = fetch_manifest(m)?;
+        Some(bytes) => {
             let ctx = crate::trust::PackageContext {
                 owner: &repo.owner,
                 name: &repo.name,
@@ -264,7 +268,7 @@ fn verify_trust(
                 now,
             };
             trust
-                .verify_package(&bytes, file, &ctx)
+                .verify_package(bytes, file, &ctx)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
@@ -295,7 +299,12 @@ struct PartialMeta {
 impl PartialMeta {
     fn of(asset: &github::AssetInfo) -> Self {
         Self {
-            url: asset.url.clone(),
+            // Links der eigenen Ablage sind jedes Mal neu signiert; die Datei dahinter erkennt die Prüfsumme.
+            url: if asset.sha256.is_some() && asset.url.contains(source::FILE_ROUTE) {
+                asset.name.clone()
+            } else {
+                asset.url.clone()
+            },
             size: asset.size,
             sha256: asset.sha256.clone(),
         }

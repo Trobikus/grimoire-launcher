@@ -122,6 +122,19 @@ fn cache() -> &'static Mutex<HashMap<String, CachedRelease>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Frischer Eintrag aus dem 10-Minuten-Cache (auch für Spiele der eigenen Ablage).
+pub(crate) fn cached(owner: &str, name: &str, pattern: Option<&str>) -> Option<ReleaseInfo> {
+    let map = cache().lock().ok()?;
+    let hit = map.get(&cache_key(owner, name, pattern))?;
+    (hit.fetched_at.elapsed() < CACHE_TTL).then(|| hit.info.clone())
+}
+
+pub(crate) fn remember(owner: &str, name: &str, pattern: Option<&str>, info: &ReleaseInfo) {
+    if let Ok(mut map) = cache().lock() {
+        map.insert(cache_key(owner, name, pattern), CachedRelease { info: info.clone(), fetched_at: Instant::now() });
+    }
+}
+
 fn cache_key(owner: &str, name: &str, pattern: Option<&str>) -> String {
     format!("{owner}/{name}?{}", pattern.unwrap_or("*"))
 }
@@ -135,21 +148,14 @@ pub fn fetch_latest(owner: &str, name: &str, pattern: Option<&str>, use_cache: b
     if owner.is_empty() || name.is_empty() {
         return Err("Repo-Eigentümer und Repo-Name dürfen nicht leer sein.".into());
     }
-    let key = cache_key(owner, name, pattern);
-    if use_cache
-        && let Ok(map) = cache().lock()
-        && let Some(hit) = map.get(&key)
-        && hit.fetched_at.elapsed() < CACHE_TTL
-    {
-        return Ok(hit.info.clone());
+    if use_cache && let Some(hit) = cached(owner, name, pattern) {
+        return Ok(hit);
     }
 
     let (mut info, assets) = fetch_raw_assets(owner, name)?;
     let selected = select_asset(&assets, pattern, current_os())?.clone();
     info.asset = Some(selected);
-    if let Ok(mut map) = cache().lock() {
-        map.insert(key, CachedRelease { info: info.clone(), fetched_at: Instant::now() });
-    }
+    remember(owner, name, pattern, &info);
     Ok(info)
 }
 
@@ -280,8 +286,17 @@ pub fn latest_with_manifest(
     name: &str,
     pattern: Option<&str>,
 ) -> Result<(ReleaseInfo, AssetInfo, Option<AssetInfo>), String> {
-    let (mut info, assets) = fetch_raw_assets(owner, name)?;
-    let selected = select_asset(&assets, pattern, current_os())?.clone();
+    let (info, assets) = fetch_raw_assets(owner, name)?;
+    with_manifest(info, &assets, pattern)
+}
+
+/// Wählt aus den Dateien eines Releases das Paket und sein Manifest (gleich für GitHub und die eigene Ablage).
+pub(crate) fn with_manifest(
+    mut info: ReleaseInfo,
+    assets: &[AssetInfo],
+    pattern: Option<&str>,
+) -> Result<(ReleaseInfo, AssetInfo, Option<AssetInfo>), String> {
+    let selected = select_asset(assets, pattern, current_os())?.clone();
     let manifest_name = format!("{}.manifest.json", selected.name).to_lowercase();
     let manifest = assets.iter().find(|a| a.name.to_lowercase() == manifest_name).cloned();
     info.asset = Some(selected.clone());
