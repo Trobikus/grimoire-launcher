@@ -185,6 +185,11 @@ export class AccountGuard {
     return this.inflight
   }
 
+  /** False once there is no token to ask the server with (launcher offline start, or after `stop()`): then only a new start through the launcher helps, not "retry". */
+  get canRecover(): boolean {
+    return this.token !== null
+  }
+
   /** The bearer token for the game's OWN later calls to the shop or cloud-save endpoints, or null. Never put it into logs or files. */
   get bearer(): string | null {
     return this.current.status === 'signedIn' ? this.token : null
@@ -210,7 +215,8 @@ export class AccountGuard {
     const s = this.current
     let at: number | null = null
     if (s.status === 'signedIn') at = s.nextCheckAt
-    else if (s.status === 'offline' && this.token !== null) at = this.now() + 30_000 // offline: look again soon, the grace is ticking
+    // Offline: look again soon, the grace is ticking. Without a token too, so the game learns when the launcher's deadline passes.
+    else if (s.status === 'offline') at = Math.min(s.graceUntil, this.now() + 30_000)
     if (at === null) return
     const t = setTimeout(() => void this.check().then(() => this.schedule()), Math.max(1000, at - this.now()))
     ;(t as { unref?: () => void }).unref?.()
@@ -222,7 +228,8 @@ export class AccountGuard {
     if (launch.productId !== null && launch.productId !== this.productId) return this.set({ status: 'denied', reason: 'product_mismatch' })
     if (this.token === null) {
       // No token. The only way in is a launcher-granted offline start (the launcher saw a recent successful login but had no network).
-      return this.launcherOffline() ?? this.set({ status: 'denied', reason: 'not_launched' })
+      const expired = this.current.status === 'offline' || (this.current.status === 'denied' && this.current.reason === 'grace_expired')
+      return this.launcherOffline() ?? this.set({ status: 'denied', reason: expired ? 'grace_expired' : 'not_launched' })
     }
 
     let res: Response
