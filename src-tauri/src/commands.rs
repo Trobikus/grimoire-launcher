@@ -378,12 +378,18 @@ pub fn get_catalog() -> Vec<crate::catalog::CatalogEntry> {
 /// Neuestes Release eines Repos samt OS-passendem Asset (mit 10-Minuten-Cache).
 /// Für die Update-Prüfung im UI: `info.tag` mit `game.install.tag` vergleichen.
 #[tauri::command]
-pub fn fetch_latest_release(
+pub async fn fetch_latest_release(
+    auth: State<'_, AuthState>,
     owner: String,
     name: String,
     asset_pattern: Option<String>,
 ) -> Result<github::ReleaseInfo, String> {
-    github::fetch_latest(owner.trim(), name.trim(), asset_pattern.as_deref().map(str::trim), true)
+    let auth = auth.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::source::latest(&auth, owner.trim(), name.trim(), asset_pattern.as_deref().map(str::trim), true)
+    })
+    .await
+    .map_err(|e| format!("Versionsabfrage fehlgeschlagen: {e}"))?
 }
 
 /// Startet Download + Installation des neuesten Releases. Kehrt sofort zurück;

@@ -250,6 +250,23 @@ pub enum GameTokenError {
     Unavailable(String),
 }
 
+/// Antwort auf `GET /api/account/games/release` (siehe docs/GAME_DOWNLOADS.md).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedRelease {
+    pub tag: String,
+    pub published_at: Option<String>,
+    pub files: Vec<HostedFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HostedFile {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub url: String,
+}
+
 pub enum ServerError {
     Rejected,
     Unavailable(String),
@@ -350,6 +367,24 @@ impl AuthClient {
                 }
             }
             reqwest::StatusCode::UNAUTHORIZED => Err(ServerError::Rejected),
+            s => Err(ServerError::Unavailable(format!("Server antwortete mit {s}"))),
+        }
+    }
+
+    /// Aktuelle Version eines Spiels der eigenen Ablage samt kurz gültigen Download-Links.
+    pub fn game_release(&self, access_token: &str, slug: &str) -> Result<HostedRelease, ServerError> {
+        let sent = self
+            .http
+            .get(format!("{}/api/account/games/release", self.base))
+            .query(&[("game", slug)])
+            .bearer_auth(access_token)
+            .send()
+            .map_err(|e| ServerError::Unavailable(format!("Server nicht erreichbar: {e}")))?;
+        match sent.status() {
+            s if s.is_success() => sent.json().map_err(|e| ServerError::Unavailable(format!("Ungültige Antwort: {e}"))),
+            reqwest::StatusCode::UNAUTHORIZED => Err(ServerError::Rejected),
+            reqwest::StatusCode::NOT_FOUND => Err(ServerError::Unavailable("Für dieses Spiel liegt noch keine Version bereit.".into())),
+            reqwest::StatusCode::TOO_MANY_REQUESTS => Err(ServerError::Unavailable("Zu viele Anfragen. Bitte in ein paar Minuten erneut versuchen.".into())),
             s => Err(ServerError::Unavailable(format!("Server antwortete mit {s}"))),
         }
     }
@@ -539,6 +574,27 @@ impl AuthService {
             Err(ServerError::Rejected) => Err(GameTokenError::NotSignedIn),
             Err(ServerError::Unavailable(why)) => Err(GameTokenError::Unavailable(why)),
         }
+    }
+
+    /// Aktuelle Version eines Spiels der eigenen Ablage; erneuert bei Bedarf zuerst die Anmeldung. Blockiert (Netzwerk).
+    pub fn game_release(&self, slug: &str, now_ms: i64) -> Result<HostedRelease, GameTokenError> {
+        match self.status(now_ms) {
+            AuthStatus::SignedOut { .. } => return Err(GameTokenError::NotSignedIn),
+            AuthStatus::SignedIn { offline: true, .. } => return Err(GameTokenError::Unavailable("Der Launcher ist offline.".into())),
+            AuthStatus::SignedIn { .. } => {}
+        }
+        let _op = lock(&self.op);
+        let Some(login) = self.current() else { return Err(GameTokenError::NotSignedIn) };
+        match self.client.game_release(&login.access_token, slug) {
+            Ok(r) => Ok(r),
+            Err(ServerError::Rejected) => Err(GameTokenError::NotSignedIn),
+            Err(ServerError::Unavailable(why)) => Err(GameTokenError::Unavailable(why)),
+        }
+    }
+
+    /// Basisadresse der Grimoire-API (für die relativen Download-Links).
+    pub fn base(&self) -> &str {
+        &self.client.base
     }
 
     pub fn cancel_login(&self) {
