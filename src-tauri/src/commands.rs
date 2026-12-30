@@ -385,11 +385,25 @@ pub async fn get_catalog() -> Result<Vec<crate::catalog::CatalogEntry>, String> 
 /// Für die Update-Prüfung im UI: `info.tag` mit `game.install.tag` vergleichen.
 #[tauri::command]
 pub async fn fetch_latest_release(
+    auth: State<'_, AuthState>,
     owner: String,
     name: String,
     asset_pattern: Option<String>,
 ) -> Result<github::ReleaseInfo, String> {
-    off_main_thread(move || github::fetch_latest(owner.trim(), name.trim(), asset_pattern.as_deref().map(str::trim), true)).await?
+    let service = auth.0.clone();
+    off_main_thread(move || {
+        let (owner, name) = (owner.trim(), name.trim());
+        // Spiele des Kontosystems: Version von der Website. Hat sie (noch) kein Release, gilt das GitHub-Release.
+        if let Some(product) = game_session::product_for_repo(owner, name) {
+            match crate::server_source::latest(&service, product, timeutil::now_ms()) {
+                Ok(info) => return Ok(info),
+                Err(crate::auth::GameSourceError::NoRelease) => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        github::fetch_latest(owner, name, asset_pattern.as_deref().map(str::trim), true)
+    })
+    .await?
 }
 
 /// Startet Download + Installation des neuesten Releases. Kehrt sofort zurück;

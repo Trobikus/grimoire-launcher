@@ -11,6 +11,7 @@ mod install;
 mod model;
 mod netguard;
 mod process;
+mod server_source;
 mod settings;
 mod store;
 mod timeutil;
