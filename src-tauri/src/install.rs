@@ -85,7 +85,7 @@ fn run_install(
     game_id: &str,
 ) -> Result<String, String> {
     // Spiel + Repo-Verknüpfung aus der Bibliothek lesen.
-    let repo: RepoLink = {
+    let (repo, installed_tag): (RepoLink, Option<String>) = {
         let st = crate::commands::lock(state);
         let game = st
             .store
@@ -95,13 +95,20 @@ fn run_install(
             .repo
             .clone()
             .ok_or("Dieses Spiel ist mit keinem GitHub-Repo verknüpft.")?;
-        repo.trimmed()
+        (
+            repo.trimmed(),
+            game.install.as_ref().map(|i| i.tag.clone()),
+        )
     };
 
-    // Neueste Version frisch holen (kein Cache – kurz vor dem Download zählt Aktualität).
-    // Die Asset-Auswahl passiert in github.rs; schlägt sie fehl, kommt eine klare Fehlermeldung zurück.
-    let (release, asset, manifest_asset) =
-        github::latest_with_manifest(&repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
+    // Paketquelle wählen: Spiele des Kontosystems kommen von der Website (über das Konto), alles andere aus dem
+    // GitHub-Release. Immer frisch holen (kein Cache – kurz vor dem Download zählt Aktualität).
+    let package = select_package(app, &repo)?;
+    let (release_tag, asset) = (package.tag.clone(), package.asset.clone());
+
+    // Nie auf eine ältere Version zurückfallen: Ein manipuliertes oder zurückgesetztes Release darf
+    // keine alte (womöglich verwundbare) Fassung über die installierte neuere legen.
+    refuse_downgrade(&release_tag, installed_tag.as_deref())?;
 
     // Erst vollständig herunterladen und prüfen – die alte Installation bleibt dabei
     // unangetastet, damit ein abgebrochenes oder beschädigtes Update nichts kaputt macht.
@@ -117,11 +124,17 @@ fn run_install(
             st.store.install_dir_for(game_id, custom_root.as_deref()),
         )
     };
-    let downloaded = download(app, game_id, &asset, &download_dir)?;
+    let downloaded = download(app, game_id, &asset, &package.identity, package.from_server, &download_dir)?;
 
     // Vertrauensprüfung (Signatur + Hash) – vor jedem Entpacken oder Ausführen. Bei Ablehnung wird
     // der Download verworfen und nichts an der bestehenden Installation geändert.
-    if let Err(err) = verify_trust(&repo, &asset, manifest_asset.as_ref(), &downloaded) {
+    if let Err(err) = verify_trust(
+        &repo,
+        &release_tag,
+        &asset,
+        &package.manifest,
+        &downloaded,
+    ) {
         let _ = fs::remove_dir_all(&download_dir);
         return Err(err);
     }
@@ -131,7 +144,7 @@ fn run_install(
     let limits = ArchiveLimits::default();
     let installed_at = crate::timeutil::format_iso(crate::timeutil::now_ms());
     let dir_string = install_dir.to_string_lossy().to_string();
-    let tag = release.tag.clone();
+    let tag = release_tag.clone();
     let asset_name = asset.name.clone();
     let result = install_transaction(
         &downloaded,
@@ -174,7 +187,7 @@ fn run_install(
         Ok(_) => {
             let _ = fs::remove_dir_all(&download_dir);
             let _ = app.emit(crate::commands::EVENT_LIBRARY_CHANGED, ());
-            Ok(release.tag)
+            Ok(release_tag)
         }
         Err(err) => {
             // Das heruntergeladene Paket wird verworfen (ein neuer Versuch lädt frisch); die alte Installation ist unberührt.
@@ -236,7 +249,7 @@ fn fetch_manifest(asset: &github::AssetInfo) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn platform_name() -> &'static str {
+pub(crate) fn platform_name() -> &'static str {
     match github::current_os() {
         github::OsKind::Windows => "windows",
         github::OsKind::Linux => "linux",
@@ -244,22 +257,97 @@ fn platform_name() -> &'static str {
     }
 }
 
+/// Woher das signierte Paketmanifest kommt.
+enum ManifestSource {
+    /// Begleit-Asset `<asset>.manifest.json` im GitHub-Release (wird nachgeladen).
+    Asset(github::AssetInfo),
+    /// Von der Website zusammen mit dem Download-Link geliefert.
+    Inline(String),
+    /// Keins vorhanden: Das Paket gilt als unsigniert.
+    Missing,
+}
+
+/// Ein zur Installation ausgewähltes Paket, unabhängig von der Quelle.
+struct Package {
+    tag: String,
+    asset: github::AssetInfo,
+    manifest: ManifestSource,
+    /// Stabile Kennung des Downloads, an der ein abgebrochener Download wiedererkannt wird. Bei der Website wechselt
+    /// der Link mit jeder Freigabe, die Datei bleibt dieselbe.
+    identity: String,
+    from_server: bool,
+}
+
+/// Wählt das Paket: Spiele des Kontosystems von der Website, sonst (und solange die Website noch kein Release
+/// dieses Spiels hat) aus dem GitHub-Release. Die Signaturprüfung ist für beide Wege dieselbe.
+fn select_package(app: &AppHandle, repo: &RepoLink) -> Result<Package, String> {
+    if let Some(product) = crate::game_session::product_for_repo(&repo.owner, &repo.name) {
+        let auth = app.state::<crate::commands::AuthState>().0.clone();
+        match crate::server_source::download(&auth, product, crate::timeutil::now_ms()) {
+            Ok(d) => {
+                return Ok(Package {
+                    identity: format!("grimoire:{product}/{}/{}", d.version, d.file.name),
+                    tag: d.version,
+                    asset: github::AssetInfo {
+                        name: d.file.name,
+                        size: d.file.size,
+                        url: d.url,
+                        sha256: Some(d.file.sha256),
+                    },
+                    manifest: ManifestSource::Inline(d.manifest),
+                    from_server: true,
+                });
+            }
+            Err(crate::auth::GameSourceError::NoRelease) => {
+                eprintln!("[install] {product}: Die Website hat noch kein Release, es wird das GitHub-Release verwendet.");
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    let (release, asset, manifest_asset) =
+        github::latest_with_manifest(&repo.owner, &repo.name, repo.asset_pattern.as_deref())?;
+    Ok(Package {
+        tag: release.tag,
+        identity: asset.url.clone(),
+        manifest: manifest_asset.map_or(ManifestSource::Missing, ManifestSource::Asset),
+        asset,
+        from_server: false,
+    })
+}
+
+/// Lehnt ein Release ab, das eindeutig älter ist als die installierte Version.
+fn refuse_downgrade(offered_tag: &str, installed_tag: Option<&str>) -> Result<(), String> {
+    match installed_tag {
+        Some(installed) if crate::version::is_older(offered_tag, installed) => Err(format!(
+            "Das angebotene Release {offered_tag} ist älter als die installierte Version {installed} und wird nicht installiert. \
+             Wenn du bewusst zur älteren Version zurück möchtest, entferne das Spiel aus der Bibliothek und installiere es neu."
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Zentrale Vertrauensentscheidung für ein heruntergeladenes Paket (siehe `trust::TrustManager`).
 fn verify_trust(
     repo: &RepoLink,
+    release_tag: &str,
     asset: &github::AssetInfo,
-    manifest: Option<&github::AssetInfo>,
+    manifest: &ManifestSource,
     file: &Path,
 ) -> Result<(), String> {
     let trust = crate::trust::TrustManager::builtin();
     let now = crate::timeutil::now_ms() / 1000;
-    match manifest {
-        Some(m) => {
-            let bytes = fetch_manifest(m)?;
+    let bytes = match manifest {
+        ManifestSource::Asset(m) => Some(fetch_manifest(m)?),
+        ManifestSource::Inline(text) => Some(text.as_bytes().to_vec()),
+        ManifestSource::Missing => None,
+    };
+    match bytes {
+        Some(bytes) => {
             let ctx = crate::trust::PackageContext {
                 owner: &repo.owner,
                 name: &repo.name,
                 asset_name: &asset.name,
+                release_tag,
                 platform: platform_name(),
                 now,
             };
@@ -293,9 +381,9 @@ struct PartialMeta {
 }
 
 impl PartialMeta {
-    fn of(asset: &github::AssetInfo) -> Self {
+    fn of(asset: &github::AssetInfo, identity: &str) -> Self {
         Self {
-            url: asset.url.clone(),
+            url: identity.to_string(),
             size: asset.size,
             sha256: asset.sha256.clone(),
         }
@@ -308,6 +396,8 @@ fn download(
     app: &AppHandle,
     game_id: &str,
     asset: &github::AssetInfo,
+    identity: &str,
+    from_server: bool,
     dir: &Path,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir)
@@ -315,7 +405,7 @@ fn download(
     let target = dir.join(&asset.name);
     let part = dir.join(format!("{}.part", asset.name));
     let meta_path = dir.join(format!("{}.part.json", asset.name));
-    let meta = PartialMeta::of(asset);
+    let meta = PartialMeta::of(asset, identity);
 
     // Nur denselben Download fortsetzen; alles andere im Ordner ist veraltet.
     let same_download = fs::read(&meta_path)
@@ -344,6 +434,12 @@ fn download(
     }
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("Grimoire-Launcher/", env!("CARGO_PKG_VERSION")))
+        // Die Website liefert die Datei selbst aus: einem Link dort wird nie auf eine andere Adresse gefolgt.
+        .redirect(if from_server {
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::default()
+        })
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(6 * 60 * 60))
         .build()
@@ -361,6 +457,12 @@ fn download(
             .send()
             .map_err(|e| format!("Download nicht möglich: {e}"))?;
         let status = response.status();
+        if from_server && status == reqwest::StatusCode::FORBIDDEN {
+            return Err("Der Download-Link ist abgelaufen oder das Spiel gehört nicht mehr zu deinem Konto. Ein erneuter Klick auf Installieren setzt den Download fort.".into());
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err("Zu viele Downloads in kurzer Zeit. Bitte versuche es in einigen Minuten noch einmal.".into());
+        }
         if !status.is_success() {
             return Err(format!(
                 "Download fehlgeschlagen: Server antwortete mit {status}"
@@ -932,6 +1034,15 @@ fn is_unix_executable(_path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_older_release_is_never_installed_over_a_newer_one() {
+        assert!(super::refuse_downgrade("v0.4.7", Some("v0.4.8")).is_err());
+        assert!(super::refuse_downgrade("v0.4.8", Some("v0.4.8")).is_ok(), "Neuinstallation derselben Version");
+        assert!(super::refuse_downgrade("v0.4.9", Some("v0.4.8")).is_ok());
+        assert!(super::refuse_downgrade("v0.1.0", None).is_ok(), "Erstinstallation");
+        assert!(super::refuse_downgrade("nightly", Some("v0.4.8")).is_ok(), "unlesbare Tags sperren nichts");
+    }
+
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {

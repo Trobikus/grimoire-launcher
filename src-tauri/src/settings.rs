@@ -2,7 +2,6 @@
 
 use std::{
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -80,13 +79,8 @@ impl SettingsStore {
     }
 
     pub fn set(&mut self, settings: Settings) -> io::Result<()> {
-        let tmp = self.file.with_extension("json.tmp");
-        {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(serde_json::to_string_pretty(&settings).unwrap_or_default().as_bytes())?;
-            f.flush()?;
-        }
-        fs::rename(&tmp, &self.file)?;
+        let json = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+        crate::fsutil::write_atomic(&self.file, json.as_bytes())?;
         self.current = settings;
         Ok(())
     }

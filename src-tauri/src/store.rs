@@ -1,11 +1,12 @@
 //! Persistenter Speicher der Bibliothek: `library.json` im App-Datenverzeichnis
 //! plus `covers/` für importierte Deckbilder. Schreiben erfolgt atomar
-//! (temporäre Datei, dann Umbenennen), damit ein Absturz mitten im Schreiben
-//! die Datei nicht beschädigt.
+//! (temporäre Datei, auf die Platte zwingen, dann Umbenennen), damit ein Absturz
+//! oder Stromausfall mitten im Schreiben die Datei nicht beschädigt. Nach jedem
+//! Speichern liegt dieselbe Fassung zusätzlich in `library.json.bak`; ist
+//! `library.json` trotzdem einmal unlesbar, wird diese Sicherung wiederhergestellt.
 
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -33,7 +34,7 @@ impl Store {
         fs::create_dir_all(&covers_dir)?;
         let games_dir = data_dir.join("games");
         let file = data_dir.join("library.json");
-        let library = Self::load(&file)?;
+        let library = Self::load(&file, true)?;
         let mut store = Self {
             file,
             covers_dir,
@@ -72,7 +73,8 @@ impl Store {
         }
     }
 
-    fn load(file: &Path) -> io::Result<Library> {
+    /// `restore`: Bei unlesbarer Datei die Sicherung `library.json.bak` heranziehen (nur ein Versuch).
+    fn load(file: &Path, restore: bool) -> io::Result<Library> {
         let text = match fs::read_to_string(file) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
@@ -82,7 +84,7 @@ impl Store {
             Ok(v) if v.is_object() => v,
             other => {
                 let err = other.err().map(|e| e.to_string()).unwrap_or_else(|| "kein JSON-Objekt".into());
-                return Self::quarantine(file, &err);
+                return Self::quarantine(file, &err, restore);
             }
         };
         let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -113,26 +115,43 @@ impl Store {
             Err(err) if version < LIBRARY_VERSION => {
                 Err(io::Error::other(format!("Bibliothek nach der Migration ungültig ({err}); die Originaldatei wurde nicht verändert.")))
             }
-            Err(err) => Self::quarantine(file, &err.to_string()),
+            Err(err) => Self::quarantine(file, &err.to_string(), restore),
         }
     }
 
-    /// Beschädigte Datei nicht überschreiben, sondern zur Diagnose sichern; es startet eine leere Bibliothek.
-    fn quarantine(file: &Path, err: &str) -> io::Result<Library> {
-        let backup = file.with_extension(format!("json.corrupt-{}", now_ms()));
-        fs::rename(file, &backup)?;
-        eprintln!("[store] library.json beschädigt ({err}); gesichert unter {}", backup.display());
+    fn backup_file(file: &Path) -> PathBuf {
+        file.with_extension("json.bak")
+    }
+
+    /// Beschädigte Datei nicht überschreiben, sondern zur Diagnose sichern. Danach wird die letzte gute Fassung
+    /// (`library.json.bak`) wiederhergestellt; gibt es keine brauchbare, startet eine leere Bibliothek.
+    fn quarantine(file: &Path, err: &str, restore: bool) -> io::Result<Library> {
+        let corrupt = file.with_extension(format!("json.corrupt-{}", now_ms()));
+        fs::rename(file, &corrupt)?;
+        eprintln!("[store] library.json beschädigt ({err}); gesichert unter {}", corrupt.display());
+        let backup = Self::backup_file(file);
+        if restore && backup.is_file() {
+            match crate::fsutil::copy_atomic(&backup, file).and_then(|_| Self::load(file, false)) {
+                Ok(library) => {
+                    eprintln!("[store] Bibliothek aus der Sicherung {} wiederhergestellt.", backup.display());
+                    return Ok(library);
+                }
+                Err(err) => eprintln!("[store] Sicherung {} nicht verwendbar: {err}", backup.display()),
+            }
+        }
         Ok(Library::default())
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let tmp = self.file.with_extension("json.tmp");
-        {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(serde_json::to_string_pretty(&self.library).unwrap_or_default().as_bytes())?;
-            f.flush()?;
+        // Nie eine leere Datei schreiben, falls das Serialisieren scheitert.
+        let json = serde_json::to_string_pretty(&self.library).map_err(io::Error::other)?;
+        crate::fsutil::write_atomic(&self.file, json.as_bytes())?;
+        // Zweite, gleich aktuelle Fassung daneben: wird `library.json` später unlesbar (Plattenfehler, fremdes Programm),
+        // geht kein Spielstand verloren. Ein Fehler hier ist kein Speicherfehler.
+        if let Err(err) = crate::fsutil::write_atomic(&Self::backup_file(&self.file), json.as_bytes()) {
+            eprintln!("[store] Sicherung der Bibliothek fehlgeschlagen: {err}");
         }
-        fs::rename(&tmp, &self.file)
+        Ok(())
     }
 
     pub fn game(&self, id: &str) -> Option<&Game> {
@@ -772,10 +791,38 @@ mod tests {
         let (mut store, dir) = temp_store("corrupt");
         store.add_game(input("Spiel", "x.exe"), 0).unwrap();
         fs::write(dir.join("library.json"), "{ nicht json").unwrap();
+        fs::remove_file(dir.join("library.json.bak")).unwrap(); // ohne Sicherung
         let store = Store::open(&dir).unwrap();
         assert!(store.library.games.is_empty());
         let backups: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.contains("corrupt")).collect();
         assert_eq!(backups.len(), 1);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn corrupt_file_is_restored_from_the_last_saved_copy() {
+        let (mut store, dir) = temp_store("restore");
+        store.add_game(input("Erstes", "a.exe"), 0).unwrap();
+        store.add_game(input("Zweites", "b.exe"), 1).unwrap();
+        // library.json wird nachträglich unlesbar (Plattenfehler, fremdes Programm).
+        fs::write(dir.join("library.json"), "{ nicht json").unwrap();
+        let store = Store::open(&dir).unwrap();
+        let titles: Vec<_> = store.library.games.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["Erstes", "Zweites"], "der letzte gespeicherte Stand kommt vollständig zurück");
+        assert!(dir.join("library.json").is_file(), "die Wiederherstellung wird sofort festgeschrieben");
+        // Auch ein zweiter Start sieht die Spiele.
+        assert_eq!(Store::open(&dir).unwrap().library.games.len(), 2);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn unusable_backup_falls_back_to_an_empty_library() {
+        let (mut store, dir) = temp_store("restore-bad");
+        store.add_game(input("Spiel", "x.exe"), 0).unwrap();
+        fs::write(dir.join("library.json"), "{ nicht json").unwrap();
+        fs::write(dir.join("library.json.bak"), "auch kaputt").unwrap();
+        let store = Store::open(&dir).unwrap();
+        assert!(store.library.games.is_empty());
         cleanup(&dir);
     }
 

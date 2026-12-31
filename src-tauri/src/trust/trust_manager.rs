@@ -29,6 +29,8 @@ pub enum TrustError {
     PublisherKeyMismatch,
     PublisherNotAuthorized,
     RevokedPackage(String),
+    GameMismatch,
+    VersionMismatch { manifest: String, release: String },
     PlatformMismatch,
     FormatMismatch,
     SizeMismatch,
@@ -53,6 +55,8 @@ impl TrustError {
             Self::PublisherKeyMismatch => "publisher_key_mismatch",
             Self::PublisherNotAuthorized => "publisher_not_authorized",
             Self::RevokedPackage(_) => "revoked_package",
+            Self::GameMismatch => "game_mismatch",
+            Self::VersionMismatch { .. } => "version_mismatch",
             Self::PlatformMismatch => "platform_mismatch",
             Self::FormatMismatch => "format_mismatch",
             Self::SizeMismatch => "size_mismatch",
@@ -78,6 +82,8 @@ impl std::fmt::Display for TrustError {
             Self::PublisherKeyMismatch => "Der Schlüssel gehört nicht zum angegebenen Publisher.".into(),
             Self::PublisherNotAuthorized => "Der Publisher ist für dieses Repository nicht freigegeben.".into(),
             Self::RevokedPackage(p) => format!("Das Paket „{p}“ wurde widerrufen."),
+            Self::GameMismatch => "Das Paket ist für ein anderes Spiel signiert. Installation abgebrochen.".into(),
+            Self::VersionMismatch { manifest, release } => format!("Das Paket ist als Version {manifest} signiert, wird aber als {release} angeboten. Installation abgebrochen."),
             Self::PlatformMismatch => "Das Paket ist für eine andere Plattform signiert.".into(),
             Self::FormatMismatch => "Dateiname oder Format stimmen nicht mit dem signierten Manifest überein.".into(),
             Self::SizeMismatch => "Die Paketgröße stimmt nicht mit dem signierten Manifest überein.".into(),
@@ -107,6 +113,9 @@ pub struct PackageContext<'a> {
     pub owner: &'a str,
     pub name: &'a str,
     pub asset_name: &'a str,
+    /// Tag des Releases, aus dem das Paket stammt. Muss zur signierten `version` passen, sonst ließe sich
+    /// ein altes, gültig signiertes Paket unter einem neuen Release wieder einspielen.
+    pub release_tag: &'a str,
     /// `windows`, `linux` oder `macos`.
     pub platform: &'a str,
     /// Aktuelle Zeit in Unix-Sekunden.
@@ -267,6 +276,19 @@ impl TrustManager {
         if self.revoked.package_revoked(&m.package_id) {
             return Err(TrustError::RevokedPackage(m.package_id));
         }
+        // Das Manifest gilt nur für genau dieses Spiel und genau dieses Release (Schutz vor Wiedereinspielen).
+        if !m
+            .game_id
+            .eq_ignore_ascii_case(&format!("{}/{}", ctx.owner, ctx.name))
+        {
+            return Err(TrustError::GameMismatch);
+        }
+        if !same_version(&m.version, ctx.release_tag) {
+            return Err(TrustError::VersionMismatch {
+                manifest: m.version,
+                release: ctx.release_tag.to_string(),
+            });
+        }
         if m.platform != ctx.platform {
             return Err(TrustError::PlatformMismatch);
         }
@@ -316,6 +338,15 @@ impl TrustManager {
     pub fn publisher_authorizes(&self, publisher_id: &str, owner: &str, name: &str) -> bool {
         self.publishers.owns_repo(publisher_id, owner, name)
     }
+}
+
+/// Gleiche Version? Ein führendes `v` und umgebende Leerzeichen zählen nicht, alles andere muss exakt passen.
+fn same_version(a: &str, b: &str) -> bool {
+    fn core(s: &str) -> &str {
+        let s = s.trim();
+        s.strip_prefix(['v', 'V']).unwrap_or(s)
+    }
+    !core(a).is_empty() && core(a) == core(b)
 }
 
 fn hash_file(path: &Path) -> Result<(u64, String), String> {
@@ -383,7 +414,7 @@ pub(crate) mod test_support {
         tweak: impl FnOnce(&mut serde_json::Value),
     ) -> String {
         let mut v = serde_json::json!({
-            "manifestVersion":1,"packageId":"pkg-1","gameId":"game","publisherId":"pub1","version":"1.0.0",
+            "manifestVersion":1,"packageId":"pkg-1","gameId":"Acme/Game","publisherId":"pub1","version":"1.0.0",
             "platform":"windows","archiveFormat":"zip","assetName":"game.zip","downloadUrl":null,"sha256":sha,"size":size
         });
         tweak(&mut v);
@@ -411,6 +442,7 @@ mod tests {
             owner: "Acme",
             name: "Game",
             asset_name: "game.zip",
+            release_tag: "v1.0.0",
             platform: "windows",
             now: 500,
         }
@@ -530,6 +562,17 @@ mod tests {
             check("f", &m, 1, "k1", |v| v["archiveFormat"] = "tar".into()).unwrap_err(),
             TrustError::FormatMismatch
         );
+        // Wiedereinspielen: Paket eines anderen Spiels oder einer anderen Version desselben Herausgebers.
+        assert_eq!(
+            check("g", &m, 1, "k1", |v| v["gameId"] = "Acme/Other".into()).unwrap_err(),
+            TrustError::GameMismatch
+        );
+        assert!(matches!(
+            check("v", &m, 1, "k1", |v| v["version"] = "0.9.0".into()).unwrap_err(),
+            TrustError::VersionMismatch { .. }
+        ));
+        assert!(check("vv", &m, 1, "k1", |v| v["version"] = "v1.0.0".into()).is_ok());
+        assert!(check("gc", &m, 1, "k1", |v| v["gameId"] = "acme/game".into()).is_ok());
         assert!(matches!(
             m.open_envelope(b"kein json", 0),
             Err(TrustError::MalformedEnvelope(_))
@@ -559,9 +602,29 @@ mod tests {
         let m = TrustManager::builtin();
         assert!(m.publisher_authorizes("grimoire-interactive", "Trobikus", "ashen-crown"));
         assert!(m.publisher_authorizes("grimoire-interactive", "Trobikus", "thalmyra"));
-        // Für neue Spiele gilt die Ausnahme für unsignierte Pakete nicht.
-        assert!(m.decide_unsigned("Trobikus", "thalmyra", 0).is_err());
+        // Die Übergangsfrist ist beendet: Kein eingebautes Spiel wird mehr unsigniert installiert.
+        for name in ["ashen-crown", "archiv-des-vergessens-2", "thalmyra"] {
+            assert_eq!(
+                m.decide_unsigned("Trobikus", name, 0).unwrap_err(),
+                TrustError::Unsigned
+            );
+        }
         assert!(!m.publisher_authorizes("grimoire-interactive", "evil", "game"));
+        // Der verlorene Schlüssel a ist widerrufen; b und c bleiben nutzbar.
+        let envelope = |key_id: &str| {
+            format!(r#"{{"payload":"{{}}","signature":{{"algorithm":"ed25519","keyId":"{key_id}","signature":"AA=="}}}}"#)
+        };
+        assert_eq!(
+            m.open_envelope(envelope("grimoire-2027-a").as_bytes(), 0).unwrap_err(),
+            TrustError::RevokedKey("grimoire-2027-a".into())
+        );
+        for key_id in ["grimoire-2027-b", "grimoire-2027-c"] {
+            assert_eq!(
+                m.open_envelope(envelope(key_id).as_bytes(), 0).unwrap_err(),
+                TrustError::InvalidSignature,
+                "{key_id} darf nicht widerrufen sein"
+            );
+        }
         assert!(
             !include_str!("trust_config.json")
                 .to_lowercase()

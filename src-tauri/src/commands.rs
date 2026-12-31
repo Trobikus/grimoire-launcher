@@ -363,27 +363,47 @@ pub fn import_cover(state: State<'_, SharedState>, path: String) -> Result<Strin
     lock(state.inner()).store.import_cover(&path)
 }
 
+/// Führt einen blockierenden Netzwerkaufruf außerhalb des Hauptthreads aus. Synchrone Commands laufen auf dem
+/// Hauptthread; ein langsamer Server würde sonst das Fenster einfrieren.
+async fn off_main_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-pub fn import_cover_from_url(state: State<'_, SharedState>, url: String) -> Result<String, String> {
+pub async fn import_cover_from_url(state: State<'_, SharedState>, url: String) -> Result<String, String> {
     // Netzwerk außerhalb der Sperre: ein langsamer Server darf die Spielzeit-Messung nicht blockieren.
-    let (bytes, _ext) = crate::netguard::fetch_image(&url, crate::netguard::GuardPolicy::STRICT)?;
+    let (bytes, _ext) = off_main_thread(move || crate::netguard::fetch_image(&url, crate::netguard::GuardPolicy::STRICT)).await??;
     lock(state.inner()).store.import_cover_bytes(&bytes)
 }
 
 #[tauri::command]
-pub fn get_catalog() -> Vec<crate::catalog::CatalogEntry> {
-    crate::catalog::fetch_catalog()
+pub async fn get_catalog() -> Result<Vec<crate::catalog::CatalogEntry>, String> {
+    off_main_thread(crate::catalog::fetch_catalog).await
 }
 
 /// Neuestes Release eines Repos samt OS-passendem Asset (mit 10-Minuten-Cache).
 /// Für die Update-Prüfung im UI: `info.tag` mit `game.install.tag` vergleichen.
 #[tauri::command]
-pub fn fetch_latest_release(
+pub async fn fetch_latest_release(
+    auth: State<'_, AuthState>,
     owner: String,
     name: String,
     asset_pattern: Option<String>,
 ) -> Result<github::ReleaseInfo, String> {
-    github::fetch_latest(owner.trim(), name.trim(), asset_pattern.as_deref().map(str::trim), true)
+    let service = auth.0.clone();
+    off_main_thread(move || {
+        let (owner, name) = (owner.trim(), name.trim());
+        // Spiele des Kontosystems: Version von der Website. Hat sie (noch) kein Release, gilt das GitHub-Release.
+        if let Some(product) = game_session::product_for_repo(owner, name) {
+            match crate::server_source::latest(&service, product, timeutil::now_ms()) {
+                Ok(info) => return Ok(info),
+                Err(crate::auth::GameSourceError::NoRelease) => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        github::fetch_latest(owner, name, asset_pattern.as_deref().map(str::trim), true)
+    })
+    .await?
 }
 
 /// Startet Download + Installation des neuesten Releases. Kehrt sofort zurück;

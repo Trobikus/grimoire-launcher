@@ -255,6 +255,120 @@ pub enum ServerError {
     Unavailable(String),
 }
 
+/// Eine Spieldatei auf der Website (siehe docs/GAME_DOWNLOADS.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerFile {
+    pub name: String,
+    pub size: u64,
+    /// SHA-256 in Kleinbuchstaben-Hex.
+    pub sha256: String,
+}
+
+/// Aktuelles Release eines Spiels auf der Website: Antwort der Update-Prüfung, ohne Download-Link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRelease {
+    pub version: String,
+    pub published_at: Option<String>,
+    /// Darf dieses Konto das Spiel laden (kostenlos oder gekauft)?
+    pub owned: bool,
+    pub file: ServerFile,
+}
+
+/// Freigegebener Download: kurzlebiger Link plus das signierte Paketmanifest, das der Launcher selbst prüft.
+pub struct ServerDownload {
+    pub version: String,
+    pub file: ServerFile,
+    /// Vollständige Adresse auf dem Kontoserver. Der Link ist ein Geheimnis auf Zeit: nie loggen, nie an die Oberfläche geben.
+    pub url: String,
+    pub manifest: String,
+}
+
+impl std::fmt::Debug for ServerDownload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerDownload").field("version", &self.version).field("file", &self.file).field("url", &"[verborgen]").finish()
+    }
+}
+
+/// Warum die Website kein Release oder keinen Download liefert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameSourceError {
+    /// Keine gültige Anmeldung (abgemeldet, abgelaufen, widerrufen).
+    NotSignedIn,
+    /// Das Spiel gehört nicht zu diesem Konto (Bezahlspiel ohne Kauf oder erstattet).
+    NotOwned,
+    /// Die Website hat (noch) kein Release dieses Spiels für diese Plattform.
+    NoRelease,
+    /// Server nicht erreichbar, vorübergehend gestört oder Antwort unbrauchbar.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for GameSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSignedIn => f.write_str("Deine Anmeldung ist abgelaufen oder wurde beendet. Bitte melde dich im Launcher neu an."),
+            Self::NotOwned => f.write_str("Dieses Spiel gehört nicht zu deinem Konto. Du kannst es im Shop auf grimoire-interactive.de kaufen."),
+            Self::NoRelease => f.write_str("Für dieses Spiel wurde noch keine Version für dein Betriebssystem gefunden."),
+            Self::Unavailable(why) => write!(f, "Der Spiele-Server ist gerade nicht erreichbar ({why}). Bitte versuche es später noch einmal."),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ServerFileBody {
+    name: String,
+    size: u64,
+    sha256: String,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameReleaseBody {
+    version: String,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    owned: bool,
+    file: ServerFileBody,
+    #[serde(default)]
+    manifest: Option<String>,
+}
+
+/// Pfad der Datei-Auslieferung. Der Launcher folgt nur Links genau dieser Form auf dem eigenen Kontoserver.
+const DOWNLOAD_PATH: &str = "/api/account/downloads/file?t=";
+/// Obergrenzen für Antworten des Spiele-Servers.
+const MAX_GAME_RESPONSE_BYTES: u64 = 256 * 1024;
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+
+fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Ein reiner Dateiname: kein Pfad, keine Laufwerks- oder Stream-Angabe, keine Steuerzeichen.
+fn valid_file_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 120
+        && n != "."
+        && n != ".."
+        && !n.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '*' | '?'))
+}
+
+impl GameReleaseBody {
+    /// Nur Antworten in der erwarteten Form durchlassen: Die Werte landen in Dateinamen, Vergleichen und Anfragen.
+    fn file(&self) -> Result<ServerFile, GameSourceError> {
+        let f = &self.file;
+        let sha_ok = f.sha256.len() == 64 && f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !valid_version(&self.version) || !valid_file_name(&f.name) || f.size == 0 || !sha_ok {
+            return Err(GameSourceError::Unavailable("Ungültige Antwort: Release hat eine unerwartete Form".into()));
+        }
+        Ok(ServerFile { name: f.name.clone(), size: f.size, sha256: f.sha256.clone() })
+    }
+}
+
 pub struct AuthClient {
     base: String,
     http: reqwest::blocking::Client,
@@ -352,6 +466,57 @@ impl AuthClient {
             reqwest::StatusCode::UNAUTHORIZED => Err(ServerError::Rejected),
             s => Err(ServerError::Unavailable(format!("Server antwortete mit {s}"))),
         }
+    }
+
+    fn game_response(sent: reqwest::blocking::Response) -> Result<GameReleaseBody, GameSourceError> {
+        match sent.status() {
+            s if s.is_success() => {
+                let mut bytes = Vec::new();
+                sent.take(MAX_GAME_RESPONSE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| GameSourceError::Unavailable(e.to_string()))?;
+                if bytes.len() as u64 > MAX_GAME_RESPONSE_BYTES {
+                    return Err(GameSourceError::Unavailable("Ungültige Antwort: zu groß".into()));
+                }
+                serde_json::from_slice(&bytes).map_err(|e| GameSourceError::Unavailable(format!("Ungültige Antwort: {e}")))
+            }
+            reqwest::StatusCode::UNAUTHORIZED => Err(GameSourceError::NotSignedIn),
+            reqwest::StatusCode::FORBIDDEN => Err(GameSourceError::NotOwned),
+            reqwest::StatusCode::NOT_FOUND => Err(GameSourceError::NoRelease),
+            s => Err(GameSourceError::Unavailable(format!("Server antwortete mit {s}"))),
+        }
+    }
+
+    /// Aktuelle Version eines Spiels auf der Website (`GET /api/account/games/release`). Kein Link, nichts wird gezählt.
+    pub fn game_release(&self, access_token: &str, product_id: &str, platform: &str) -> Result<ServerRelease, GameSourceError> {
+        let sent = self
+            .http
+            .get(format!("{}/api/account/games/release", self.base))
+            .query(&[("productId", product_id), ("platform", platform)])
+            .bearer_auth(access_token)
+            .send()
+            .map_err(|e| GameSourceError::Unavailable(e.to_string()))?;
+        let body = Self::game_response(sent)?;
+        Ok(ServerRelease { file: body.file()?, version: body.version, published_at: body.published_at, owned: body.owned })
+    }
+
+    /// Download freigeben lassen (`POST /api/account/games/download`): Link (5 Minuten gültig) und signiertes Paketmanifest.
+    pub fn game_download(&self, access_token: &str, product_id: &str, platform: &str) -> Result<ServerDownload, GameSourceError> {
+        let sent = self
+            .http
+            .post(format!("{}/api/account/games/download", self.base))
+            .bearer_auth(access_token)
+            .json(&serde_json::json!({ "productId": product_id, "platform": platform }))
+            .send()
+            .map_err(|e| GameSourceError::Unavailable(e.to_string()))?;
+        let body = Self::game_response(sent)?;
+        let file = body.file()?;
+        // Der Link muss auf die Datei-Auslieferung des eigenen Kontoservers zeigen, nie auf eine fremde Adresse.
+        let token = body.file.url.as_deref().and_then(|u| u.strip_prefix(DOWNLOAD_PATH)).unwrap_or("");
+        let token_ok = !token.is_empty() && token.len() <= 600 && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        let manifest = body.manifest.unwrap_or_default();
+        if !token_ok || manifest.is_empty() || manifest.len() > MAX_MANIFEST_BYTES {
+            return Err(GameSourceError::Unavailable("Ungültige Antwort: Download hat eine unerwartete Form".into()));
+        }
+        Ok(ServerDownload { version: body.version, file, url: format!("{}{DOWNLOAD_PATH}{token}", self.base), manifest })
     }
 
     /// RFC 7009, bestmöglich: Fehler werden bewusst ignoriert (abgemeldet wird lokal in jedem Fall).
@@ -539,6 +704,28 @@ impl AuthService {
             Err(ServerError::Rejected) => Err(GameTokenError::NotSignedIn),
             Err(ServerError::Unavailable(why)) => Err(GameTokenError::Unavailable(why)),
         }
+    }
+
+    /// Führt `call` mit einem gültigen Zugriffstoken aus; erneuert die Anmeldung vorher bei Bedarf. Blockiert (Netzwerk).
+    fn with_access<T>(&self, now_ms: i64, call: impl FnOnce(&AuthClient, &str) -> Result<T, GameSourceError>) -> Result<T, GameSourceError> {
+        match self.status(now_ms) {
+            AuthStatus::SignedOut { .. } => return Err(GameSourceError::NotSignedIn),
+            AuthStatus::SignedIn { offline: true, .. } => return Err(GameSourceError::Unavailable("der Launcher ist offline".into())),
+            AuthStatus::SignedIn { .. } => {}
+        }
+        let _op = lock(&self.op);
+        let Some(login) = self.current() else { return Err(GameSourceError::NotSignedIn) };
+        call(&self.client, &login.access_token)
+    }
+
+    /// Aktuelles Release eines Spiels auf der Website (Update-Prüfung).
+    pub fn game_release(&self, product_id: &str, platform: &str, now_ms: i64) -> Result<ServerRelease, GameSourceError> {
+        self.with_access(now_ms, |client, access| client.game_release(access, product_id, platform))
+    }
+
+    /// Download eines Spiels freigeben lassen (Installation, Update).
+    pub fn game_download(&self, product_id: &str, platform: &str, now_ms: i64) -> Result<ServerDownload, GameSourceError> {
+        self.with_access(now_ms, |client, access| client.game_download(access, product_id, platform))
     }
 
     pub fn cancel_login(&self) {
@@ -872,6 +1059,70 @@ mod tests {
         let (svc, vault) = service("http://127.0.0.1:1", Some(stored(1_000_000, 0)));
         svc.logout().unwrap();
         assert!(lock(&vault.0).is_none());
+    }
+
+    const RELEASE: &str = r#"{"productId":"grimoire.thalmyra","title":"THALMYRA","version":"v0.4.8","publishedAt":"2026-12-30T10:00:00.000Z","owned":true,"file":{"id":"windows","name":"thalmyra-windows-x64.zip","size":74497525,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#;
+    const DOWNLOAD: &str = r#"{"productId":"grimoire.thalmyra","version":"v0.4.8","expiresAt":"2026-12-30T12:05:00.000Z","file":{"id":"windows","name":"thalmyra-windows-x64.zip","size":74497525,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","url":"/api/account/downloads/file?t=abc-DEF_123.sig"},"manifest":"{\"payload\":\"{}\"}"}"#;
+
+    #[test]
+    fn game_release_and_download_use_the_access_token_and_keep_the_link_on_the_account_server() {
+        let server = mock(vec![(200, RELEASE), (200, DOWNLOAD)]);
+        let (svc, _) = service(&server.base, Some(stored(3_600_000, 0)));
+        let release = svc.game_release("grimoire.thalmyra", "windows", NOW).unwrap();
+        assert_eq!((release.version.as_str(), release.owned, release.file.size), ("v0.4.8", true, 74_497_525));
+        assert_eq!(release.file.name, "thalmyra-windows-x64.zip");
+        let download = svc.game_download("grimoire.thalmyra", "windows", NOW).unwrap();
+        assert_eq!(download.url, format!("{}/api/account/downloads/file?t=abc-DEF_123.sig", server.base));
+        assert_eq!(download.manifest, r#"{"payload":"{}"}"#);
+        assert!(!format!("{download:?}").contains("abc-DEF"), "der Link taucht in keiner Debug-Ausgabe auf");
+        let log = server.requests.lock().unwrap();
+        assert!(log[0].starts_with("GET /api/account/games/release?productId=grimoire.thalmyra&platform=windows "));
+        assert!(log[0].to_ascii_lowercase().contains("authorization: bearer access-1"));
+        assert!(log[1].starts_with("POST /api/account/games/download ") && log[1].contains(r#""productId":"grimoire.thalmyra""#) && log[1].contains(r#""platform":"windows""#));
+    }
+
+    #[test]
+    fn game_source_answers_are_classified_and_unexpected_shapes_are_refused() {
+        let ask = |status: u16, body: &'static str| {
+            let server = mock(vec![(status, body)]);
+            let (svc, _) = service(&server.base, Some(stored(3_600_000, 0)));
+            svc.game_download("grimoire.thalmyra", "windows", NOW).map(|d| d.url)
+        };
+        assert_eq!(ask(401, "{}").unwrap_err(), GameSourceError::NotSignedIn);
+        assert_eq!(ask(403, r#"{"error":"not_owned"}"#).unwrap_err(), GameSourceError::NotOwned);
+        assert_eq!(ask(404, r#"{"error":"no_release"}"#).unwrap_err(), GameSourceError::NoRelease);
+        assert!(matches!(ask(429, "{}").unwrap_err(), GameSourceError::Unavailable(_)));
+        assert!(matches!(ask(503, "{}").unwrap_err(), GameSourceError::Unavailable(_)));
+        assert!(matches!(ask(200, "kein json").unwrap_err(), GameSourceError::Unavailable(_)));
+        // Ein Link, der nicht auf die Datei-Auslieferung des Kontoservers zeigt, wird nie verwendet.
+        for bad in [
+            DOWNLOAD.replace("/api/account/downloads/file?t=abc-DEF_123.sig", "https://evil.test/x.zip"),
+            DOWNLOAD.replace("/api/account/downloads/file?t=abc-DEF_123.sig", "//evil.test/api/account/downloads/file?t=x"),
+            DOWNLOAD.replace("/api/account/downloads/file?t=abc-DEF_123.sig", "/api/account/downloads/file?t=a&next=//evil.test"),
+            DOWNLOAD.replace("/api/account/downloads/file?t=abc-DEF_123.sig", "/api/account/downloads/file?t="),
+            DOWNLOAD.replace("thalmyra-windows-x64.zip", "..\\\\..\\\\evil.exe"),
+            DOWNLOAD.replace("thalmyra-windows-x64.zip", "a/b.zip"),
+            DOWNLOAD.replace("thalmyra-windows-x64.zip", "x.zip:stream"),
+            DOWNLOAD.replace("v0.4.8", "../v1"),
+            DOWNLOAD.replace("74497525", "0"),
+            DOWNLOAD.replace("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "xyz"),
+            DOWNLOAD.replace(r#""manifest":"{\"payload\":\"{}\"}""#, r#""manifest":"""#),
+        ] {
+            let leaked: &'static str = Box::leak(bad.into_boxed_str());
+            assert!(matches!(ask(200, leaked), Err(GameSourceError::Unavailable(_))), "{leaked}");
+        }
+        assert!(ask(200, DOWNLOAD).is_ok());
+    }
+
+    #[test]
+    fn game_source_needs_a_login_and_does_not_guess_while_offline() {
+        let server = mock(vec![]);
+        let (svc, _) = service(&server.base, None);
+        assert_eq!(svc.game_release("grimoire.thalmyra", "windows", NOW).unwrap_err(), GameSourceError::NotSignedIn);
+        assert!(server.requests.lock().unwrap().is_empty());
+        // Zugriffstoken abgelaufen, Server nicht erreichbar: innerhalb der Offline-Frist angemeldet, aber kein Download.
+        let (offline, _) = service("http://127.0.0.1:9", Some(stored(0, 1000)));
+        assert!(matches!(offline.game_download("grimoire.thalmyra", "windows", NOW).unwrap_err(), GameSourceError::Unavailable(_)));
     }
 
     #[test]

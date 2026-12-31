@@ -290,7 +290,12 @@ pub fn latest_with_manifest(
 
 /// (Release-Metadaten, Assets) direkt von der API – gemeinsame Basis für Cache- und Frisch-Abruf.
 fn fetch_raw_assets(owner: &str, name: &str) -> Result<(ReleaseInfo, Vec<AssetInfo>), String> {
-    let url = format!("{API_BASE}/{}/{}/releases/latest", owner.trim(), name.trim());
+    let (owner, name) = (owner.trim(), name.trim());
+    // Einzige Stelle, die den API-Pfad baut: nur echte GitHub-Bezeichner, damit nichts den Pfad verlassen kann.
+    if !crate::model::valid_repo_ident(owner) || !crate::model::valid_repo_ident(name) {
+        return Err(format!("Ungültiger Repository-Bezeichner: \"{owner}/{name}\""));
+    }
+    let url = format!("{API_BASE}/{owner}/{name}/releases/latest");
     let client = reqwest::blocking::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(30))

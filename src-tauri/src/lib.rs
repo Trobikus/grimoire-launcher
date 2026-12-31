@@ -4,17 +4,20 @@ mod archive;
 mod auth;
 mod catalog;
 mod commands;
+mod fsutil;
 mod game_session;
 mod github;
 mod install;
 mod model;
 mod netguard;
 mod process;
+mod server_source;
 mod settings;
 mod store;
 mod timeutil;
 mod trust;
 mod tracker;
+mod version;
 #[cfg(desktop)]
 mod tray;
 
