@@ -20,6 +20,7 @@ type Tab = 'library' | 'store' | 'shop' | 'settings';
 
 function App() {
   const [tab, setTab] = useState<Tab>('library');
+  const [storeReset, setStoreReset] = useState(0);
   const [initialTabSet, setInitialTabSet] = useState(false);
   const [games, setGames] = useState<Game[]>([]);
   const [tracking, setTracking] = useState<RunningSession | null>(null);
@@ -297,6 +298,8 @@ function App() {
             onClick={() => {
               setTab('store');
               setSelectedId(null);
+              setStoreReset((n) => n + 1);
+              setStoreReset((n) => n + 1);
             }}
           >
             <StoreIcon /> Store
@@ -366,6 +369,7 @@ function App() {
             installingIds={installingIds}
             installProgress={installProgress}
             latestTags={latestTags}
+            resetSignal={storeReset}
             onInstallStoreGame={handleStoreInstall}
             onOpenGame={(id) => {
               setTab('library');
