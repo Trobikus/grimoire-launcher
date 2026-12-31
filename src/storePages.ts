@@ -22,10 +22,12 @@ import archivRituale from './assets/store/archiv-des-vergessens/rituale.webp';
 import archivKristall from './assets/store/archiv-des-vergessens/kristall.webp';
 import archivWaechter from './assets/store/archiv-des-vergessens/waechter.webp';
 import thalmyraArtwork from './assets/store/thalmyra/artwork.webp';
-import thalmyraDorf from './assets/store/thalmyra/dorf.webp';
-import thalmyraHalle from './assets/store/thalmyra/halle.webp';
-import thalmyraTurm from './assets/store/thalmyra/turm.webp';
-import thalmyraKreaturen from './assets/store/thalmyra/kreaturen.webp';
+import thalmyraGasse from './assets/store/thalmyra/gasse.webp';
+import thalmyraSpielansicht from './assets/store/thalmyra/spielansicht.webp';
+import thalmyraWeizenau from './assets/store/thalmyra/weizenau.webp';
+import thalmyraPolarlicht from './assets/store/thalmyra/polarlicht.webp';
+import thalmyraInventar from './assets/store/thalmyra/inventar.webp';
+import thalmyraFirnhag from './assets/store/thalmyra/firnhag.webp';
 
 /** Ein Bild oder Trailer im Karussell. */
 export type StoreMedia =
@@ -124,10 +126,12 @@ const PAGES: Record<string, StorePageContent> = {
     status: 'Frühe Version, spielbar',
     tags: ['Voxel-Sandbox-RPG', 'Third-Person', 'Einzelspieler', 'Deutsch & Englisch'],
     media: [
-      { type: 'image', src: thalmyraDorf, alt: 'Eine Dorfgasse mit Häusern aus Holz und Stein in THALMYRA', caption: 'Eine Dorfgasse' },
-      { type: 'image', src: thalmyraHalle, alt: 'Eine versunkene Halle zwischen Bäumen und Bergen', caption: 'Eine versunkene Halle' },
-      { type: 'image', src: thalmyraTurm, alt: 'Ein Turm mit Kristall in der Wüste, bewacht von Gestalten', caption: 'Ein Turm in der Wüste' },
-      { type: 'image', src: thalmyraKreaturen, alt: 'Gestalten, Wesen und Tiere der Welt auf einer Wiese', caption: 'Bewohner und Wesen der Welt' },
+      { type: 'image', src: thalmyraGasse, alt: 'Eine Gasse in Emberford mit Laternen, Holzhäusern und Kopfsteinpflaster', caption: 'Eine Gasse in Emberford' },
+      { type: 'image', src: thalmyraSpielansicht, alt: 'Die Spielfigur in Rüstung in Emberford, mit kleiner Karte, Kompass, Lebens- und Ausdauerleiste', caption: 'Unterwegs in der Stadt' },
+      { type: 'image', src: thalmyraWeizenau, alt: 'Das Dorf Weizenau mit Strohdächern im Abendlicht', caption: 'Weizenau am Abend' },
+      { type: 'image', src: thalmyraPolarlicht, alt: 'Verschneite Hügel mit Tannen unter Sternen und grünem Polarlicht', caption: 'Polarlicht über den Sternhöhen' },
+      { type: 'image', src: thalmyraInventar, alt: 'Das Inventar mit der Spielfigur in Rüstung, Werten und Gegenständen', caption: 'Inventar und Ausrüstung' },
+      { type: 'image', src: thalmyraFirnhag, alt: 'Das Dorf Firnhag mit verschneiten Dächern vor einem Berg', caption: 'Firnhag im Schnee' },
       { type: 'image', src: thalmyraArtwork, alt: 'Artwork: eine Gestalt mit rotem Umhang blickt neben einer Katze auf ein Tal mit Dorf und Burg', caption: 'Titelbild (Artwork)' },
     ],
     mediaNote: 'Die Spielbilder zeigen eine frühe Version und können sich noch ändern. Das Titelbild ist Artwork, keine Spielszene.',
