@@ -99,6 +99,31 @@ test('a launcher-granted offline start works until its deadline, only for the ri
   assert.equal(a.calls.length, 0)
 })
 
+test('start(): an offline start without a token reports the end of its deadline through onChange', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
+  const seen: string[] = []
+  const { g, calls, advance } = guard([], {
+    launch: { token: null, productId: PRODUCT, playerId: PLAYER, offlineUntil: NOW0 + 90_000 },
+    onChange: (s) => seen.push(s.status === 'denied' ? s.reason : s.status),
+  })
+  const run = async (ms: number) => {
+    advance(ms)
+    ctx.mock.timers.tick(ms)
+    await new Promise((r) => setImmediate(r))
+  }
+  await g.start()
+  assert.equal(g.canRecover, false)
+  await run(30_000)
+  await run(30_000)
+  assert.equal(seen.at(-1), 'offline')
+  await run(30_000)
+  assert.equal(seen.at(-1), 'grace_expired')
+  assert.equal(g.canPlay, false)
+  assert.deepEqual(await g.check(), denied('grace_expired')) // "retry" keeps the reason
+  assert.equal(calls.length, 0)
+  g.stop()
+})
+
 test('server verdicts: invalid token, wrong product, malformed answers all lock the game', async () => {
   assert.deepEqual(await guard([reply(401, { error: 'invalid_token' })]).g.check(), denied('invalid_token'))
   assert.deepEqual(await guard([reply(200, { ...OK, productId: 'grimoire.other' })]).g.check(), denied('product_mismatch'))
