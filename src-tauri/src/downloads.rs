@@ -618,6 +618,23 @@ impl DownloadManager {
     }
 }
 
+/// Durchschnittsgeschwindigkeit (Bytes/s) über die Messpunkte; `None`, solange sie weniger als eine halbe
+/// Sekunde überspannen (dann wäre die Zahl Zufall).
+fn average_speed(samples: &VecDeque<(Instant, u64)>) -> Option<u64> {
+    let (first_at, first_bytes) = samples.front()?;
+    let (last_at, last_bytes) = samples.back()?;
+    let span = last_at.duration_since(*first_at).as_secs_f64();
+    (span >= 0.5).then(|| (last_bytes.saturating_sub(*first_bytes) as f64 / span) as u64)
+}
+
+/// Geschätzte Restzeit in Sekunden (aufgerundet); `None` ohne Gesamtgröße oder ohne Geschwindigkeit.
+fn remaining_seconds(downloaded: u64, total: Option<u64>, speed_bps: u64) -> Option<u64> {
+    match total {
+        Some(total) if speed_bps > 0 => Some(total.saturating_sub(downloaded).div_ceil(speed_bps)),
+        _ => None,
+    }
+}
+
 struct WorkerHooks<'a> {
     manager: &'a Arc<DownloadManager>,
     game_id: &'a str,
@@ -674,16 +691,10 @@ impl Hooks for WorkerHooks<'_> {
             while entry.samples.front().is_some_and(|(at, _)| now.duration_since(*at) > SPEED_WINDOW) {
                 entry.samples.pop_front();
             }
-            if let (Some((first_at, first_bytes)), Some((last_at, last_bytes))) = (entry.samples.front(), entry.samples.back()) {
-                let span = last_at.duration_since(*first_at).as_secs_f64();
-                if span >= 0.5 {
-                    entry.item.speed_bps = (last_bytes.saturating_sub(*first_bytes) as f64 / span) as u64;
-                }
+            if let Some(speed) = average_speed(&entry.samples) {
+                entry.item.speed_bps = speed;
             }
-            entry.item.eta_seconds = match (total, entry.item.speed_bps) {
-                (Some(total), speed) if speed > 0 => Some(total.saturating_sub(downloaded).div_ceil(speed)),
-                _ => None,
-            };
+            entry.item.eta_seconds = remaining_seconds(downloaded, total, entry.item.speed_bps);
         }
         let finished = total == Some(downloaded);
         if !finished && now.duration_since(guard.last_emit) < EMIT_INTERVAL {
@@ -987,26 +998,40 @@ mod tests {
     }
 
     #[test]
-    fn speed_and_remaining_time_come_from_the_progress() {
+    fn speed_is_the_average_over_the_samples() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let samples = |points: &[(u64, u64)]| points.iter().map(|(ms, bytes)| (at(*ms), *bytes)).collect::<VecDeque<_>>();
+        assert_eq!(average_speed(&samples(&[])), None);
+        assert_eq!(average_speed(&samples(&[(0, 0), (200, 900_000)])), None, "zu kurz gemessen");
+        assert_eq!(average_speed(&samples(&[(0, 0), (500, 500_000), (2000, 4_000_000)])), Some(2_000_000));
+        // Fortgesetzter Download: Es zählt nur, was in diesem Fenster dazukam.
+        assert_eq!(average_speed(&samples(&[(0, 700_000_000), (1000, 701_000_000)])), Some(1_000_000));
+    }
+
+    #[test]
+    fn remaining_time_needs_size_and_speed() {
+        assert_eq!(remaining_seconds(1_000_000, Some(10_000_000), 1_000_000), Some(9));
+        assert_eq!(remaining_seconds(1_000_000, Some(10_000_000), 4_000_000), Some(3), "aufgerundet");
+        assert_eq!(remaining_seconds(10, Some(10), 5), Some(0));
+        assert_eq!(remaining_seconds(1_000_000, None, 1_000_000), None);
+        assert_eq!(remaining_seconds(1_000_000, Some(10_000_000), 0), None);
+    }
+
+    #[test]
+    fn speed_and_remaining_time_reach_the_list() {
         let rig = rig("speed");
         rig.manager.enqueue("a", false).unwrap();
         assert_eq!(rig.next_started(), "a");
         rig.steps.send(Step::Progress(0, 10_000_000)).unwrap();
+        rig.wait_downloaded("a", 0);
         std::thread::sleep(Duration::from_millis(600));
         rig.steps.send(Step::Progress(1_000_000, 10_000_000)).unwrap();
-        let deadline = Instant::now() + WAIT;
-        let item = loop {
-            let item = rig.manager.snapshot().remove(0);
-            if item.speed_bps > 0 {
-                break item;
-            }
-            assert!(Instant::now() < deadline, "keine Geschwindigkeit gemessen");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        // 1 MB in gut 0,6 s: grob 1–1,7 MB/s, Rest 9 MB.
-        assert!((800_000..=1_800_000).contains(&item.speed_bps), "{}", item.speed_bps);
-        let eta = item.eta_seconds.expect("Restzeit");
-        assert!((5..=12).contains(&eta), "{eta}");
+        rig.wait_downloaded("a", 1_000_000);
+        // Die genauen Werte hängen von der Uhr ab (siehe die beiden Tests darüber); hier zählt, dass sie ankommen.
+        let item = rig.manager.snapshot().remove(0);
+        assert!(item.speed_bps > 0, "keine Geschwindigkeit gemessen");
+        assert!(item.eta_seconds.is_some(), "keine Restzeit");
     }
 
     #[test]
