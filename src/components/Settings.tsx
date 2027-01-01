@@ -3,6 +3,7 @@ import './Settings.css';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import type { GameStartAction, Settings as SettingsData } from '../types';
+import { limitOptionsFor } from '../downloads';
 
 interface Props {
   appVersion: string | null;
@@ -183,6 +184,29 @@ export function Settings({ appVersion, onError }: Props) {
             )}
           </span>
         </div>
+      </div>
+
+      <div className="settings__group">
+        <h2 className="settings__heading">Downloads</h2>
+
+        <label className="settings__row">
+          <span className="settings__text">
+            <span className="settings__label">Download-Geschwindigkeit begrenzen</span>
+            <span className="settings__hint">
+              Lässt Bandbreite für anderes frei. Gilt sofort, auch für einen laufenden Download.
+            </span>
+          </span>
+          <select
+            value={settings.downloadLimitKbps}
+            onChange={(e) => void update({ downloadLimitKbps: Number(e.target.value) })}
+          >
+            {limitOptionsFor(settings.downloadLimitKbps).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="settings__group">

@@ -4,6 +4,8 @@ mod archive;
 mod auth;
 mod catalog;
 mod commands;
+mod diskspace;
+mod downloads;
 mod fsutil;
 mod game_session;
 mod github;
@@ -24,7 +26,7 @@ mod tray;
 use std::{collections::HashMap, sync::Arc};
 
 use commands::{AppState, SharedState};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::tracker::Tracker;
 
@@ -86,8 +88,28 @@ pub fn run() {
                 store,
                 tracker: Tracker::new(),
                 children: HashMap::new(),
-                installing: std::collections::HashSet::new(),
             }));
+
+            // Download-Verwaltung: gespeicherte Liste laden (pausiert), Limit aus den Einstellungen übernehmen.
+            let downloads = {
+                let st = commands::lock(&state);
+                downloads::DownloadManager::open(&data_dir, |id| st.store.game(id).is_some(), install::partial_progress)
+            };
+            downloads.set_limit_kbps(app.state::<settings::SettingsState>().get().download_limit_kbps);
+            {
+                let (run_app, run_state) = (app.handle().clone(), state.clone());
+                let (changed_app, finished_app) = (app.handle().clone(), app.handle().clone());
+                downloads.start(downloads::Backend {
+                    run: Box::new(move |game_id, hooks| install::run_install(&run_app, &run_state, game_id, hooks)),
+                    changed: Box::new(move |items| {
+                        let _ = changed_app.emit(downloads::EVENT_DOWNLOADS_CHANGED, items);
+                    }),
+                    finished: Box::new(move |result| {
+                        let _ = finished_app.emit(install::EVENT_INSTALL_FINISHED, result);
+                    }),
+                });
+            }
+            app.manage(downloads::DownloadsState(downloads));
 
             // Nach einem Launcher-Neustart: Läuft das zuletzt gestartete Spiel noch,
             // wird die Messung fortgesetzt; sonst wird die Sitzung abgeschlossen.
@@ -146,6 +168,12 @@ pub fn run() {
             commands::open_game_folder,
             commands::fetch_latest_release,
             commands::install_game,
+            commands::get_downloads,
+            commands::pause_download,
+            commands::resume_download,
+            commands::cancel_download,
+            commands::prioritize_download,
+            commands::get_install_space,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

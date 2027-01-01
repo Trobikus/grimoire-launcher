@@ -1,7 +1,7 @@
 //! Tauri-Commands und die Verknüpfung von Store, Tracker und Prozessüberwachung.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -11,9 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     auth::{AuthService, AuthStatus},
+    downloads::{DownloadItem, DownloadsState},
     game_session::{self, GameSessionState},
     github,
-    install,
     model::*,
     process,
     settings::{GameStartAction, Settings, SettingsState},
@@ -29,8 +29,6 @@ pub struct AppState {
     /// Handles der gestarteten Spiele (PID -> Child). Solange der Handle gehalten wird,
     /// kann das Prozessende zuverlässig erkannt werden.
     pub children: HashMap<u32, Child>,
-    /// Spiele, deren Installation gerade läuft (Doppelschutz).
-    pub installing: HashSet<String>,
 }
 
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -211,14 +209,18 @@ pub fn update_game(app: AppHandle, state: State<'_, SharedState>, id: String, pa
 }
 
 #[tauri::command]
-pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, id: String) -> Result<(), String> {
+pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    if lock(state.inner()).tracker.active().is_some_and(|a| a.game_id == id) {
+        return Err("Das Spiel läuft gerade und kann nicht entfernt werden. Beende es zuerst.".into());
+    }
+    // Ein wartender, pausierter oder gescheiterter Download wird mit entfernt; ein laufender muss erst abgebrochen werden.
+    if !downloads.0.remove_idle(&id) {
+        return Err("Das Spiel wird gerade heruntergeladen oder installiert. Brich den Download zuerst ab (Seite „Downloads“).".into());
+    }
     {
         let mut st = lock(state.inner());
         if st.tracker.active().is_some_and(|a| a.game_id == id) {
             return Err("Das Spiel läuft gerade und kann nicht entfernt werden. Beende es zuerst.".into());
-        }
-        if st.installing.contains(&id) {
-            return Err("Das Spiel wird gerade installiert und kann nicht entfernt werden.".into());
         }
         let removed = st.store.remove_game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
         st.tracker.cancel(&id);
@@ -228,7 +230,6 @@ pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, id: String) ->
             let recorded = removed.install.as_ref().and_then(|i| i.dir.as_deref());
             st.store.delete_install_dir(&id, recorded);
         }
-        st.installing.remove(&id);
     }
     let _ = app.emit(EVENT_TRACKING_CHANGED, tracking_payload(&lock(state.inner())));
     let _ = app.emit(EVENT_LIBRARY_CHANGED, ());
@@ -241,8 +242,13 @@ pub async fn launch_game(
     state: State<'_, SharedState>,
     auth: State<'_, AuthState>,
     sessions: State<'_, GameSessionState>,
+    downloads: State<'_, DownloadsState>,
     id: String,
 ) -> Result<RunningSession, String> {
+    // Während die neue Version eingespielt wird, werden die Spieldateien ausgetauscht.
+    if downloads.0.is_installing(&id) {
+        return Err("Das Spiel wird gerade aktualisiert. Es ist gleich wieder spielbar.".into());
+    }
     // 1. Prüfen, ohne das Schloss lange zu halten (der nächste Schritt wartet auf das Netz).
     let (game, product_id) = {
         let st = lock(state.inner());
@@ -333,13 +339,19 @@ pub fn get_settings(state: State<'_, SettingsState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<'_, SettingsState>, mut settings: Settings) -> Result<Settings, String> {
+pub fn set_settings(state: State<'_, SettingsState>, downloads: State<'_, DownloadsState>, mut settings: Settings) -> Result<Settings, String> {
     settings.install_dir = crate::settings::validate_install_dir(settings.install_dir.as_deref())?;
+    if settings.download_limit_kbps > crate::settings::MAX_DOWNLOAD_LIMIT_KBPS {
+        return Err("Das Download-Limit ist zu groß (höchstens 1 GB/s). Für volle Geschwindigkeit wähle „Unbegrenzt“.".into());
+    }
     let mut store = state.0.lock().unwrap_or_else(|e| e.into_inner());
     store
         .set(settings)
         .map_err(|err| format!("Einstellungen konnten nicht gespeichert werden: {err}"))?;
-    Ok(store.get())
+    let saved = store.get();
+    // Gilt sofort, auch für den gerade laufenden Download.
+    downloads.0.set_limit_kbps(saved.download_limit_kbps);
+    Ok(saved)
 }
 
 /// Ob der Launcher mit dem Betriebssystem startet (Zustand liegt beim Betriebssystem, nicht in settings.json).
@@ -406,14 +418,14 @@ pub async fn fetch_latest_release(
     .await?
 }
 
-/// Startet Download + Installation des neuesten Releases. Kehrt sofort zurück;
-/// Fortschritt und Ergebnis kommen als `install:progress` / `install:finished`.
+/// Stellt Download + Installation des neuesten Releases in die Warteschlange. Kehrt sofort zurück;
+/// Fortschritt kommt als `downloads:changed`, das Ergebnis als `install:finished`. Ein pausierter oder
+/// gescheiterter Download desselben Spiels wird fortgesetzt.
 #[tauri::command]
-pub fn install_game(app: AppHandle, state: State<'_, SharedState>, id: String) -> Result<(), String> {
-    let shared = state.inner().clone();
-    {
-        let mut st = lock(&shared);
-        let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?.clone();
+pub fn install_game(state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    let is_update = {
+        let st = lock(state.inner());
+        let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
         let Some(repo) = &game.repo else {
             return Err("Dieses Spiel ist mit keinem GitHub-Repo verknüpft.".into());
         };
@@ -421,13 +433,55 @@ pub fn install_game(app: AppHandle, state: State<'_, SharedState>, id: String) -
         if st.tracker.active().is_some_and(|a| a.game_id == id) {
             return Err("Das Spiel läuft gerade und kann deshalb nicht installiert/aktualisiert werden.".into());
         }
-        if !st.installing.insert(id.clone()) {
-            return Err("Die Installation läuft bereits.".into());
-        }
-    }
-    // Der Installations-Thread gibt den `installing`-Eintrag am Ende selbst wieder frei.
-    install::start_install(app, shared, id);
-    Ok(())
+        game.install.is_some()
+    };
+    downloads.0.enqueue(&id, is_update)
+}
+
+/// Aktueller Stand der Download-Liste (danach per `downloads:changed`).
+#[tauri::command]
+pub fn get_downloads(downloads: State<'_, DownloadsState>) -> Vec<DownloadItem> {
+    downloads.0.snapshot()
+}
+
+#[tauri::command]
+pub fn pause_download(downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    downloads.0.pause(&id)
+}
+
+#[tauri::command]
+pub fn resume_download(downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    downloads.0.resume(&id)
+}
+
+/// Bricht einen Download ab und verwirft das bisher Geladene.
+#[tauri::command]
+pub fn cancel_download(downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    downloads.0.cancel(&id)
+}
+
+/// Zieht einen Download an die Spitze der Warteschlange; der laufende reiht sich dahinter wieder ein.
+#[tauri::command]
+pub fn prioritize_download(downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    downloads.0.prioritize(&id)
+}
+
+/// Freier Speicherplatz dort, wo neue Spiele installiert werden.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallSpace {
+    pub path: String,
+    /// `null`, wenn sich der freie Platz nicht ermitteln lässt.
+    pub free_bytes: Option<u64>,
+}
+
+#[tauri::command]
+pub fn get_install_space(state: State<'_, SharedState>, settings: State<'_, SettingsState>) -> InstallSpace {
+    let root = match settings.get().install_dir {
+        Some(custom) => std::path::PathBuf::from(custom),
+        None => lock(state.inner()).store.games_dir.clone(),
+    };
+    InstallSpace { free_bytes: crate::diskspace::free_bytes(&root), path: root.to_string_lossy().to_string() }
 }
 
 /// Öffnet den Installationsordner des Spiels im Datei-Explorer.

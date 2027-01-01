@@ -290,6 +290,20 @@ impl<'a> Extraction<'a> {
     }
 }
 
+/// Entpackte Gesamtgröße eines Pakets laut Inhaltsverzeichnis, für die Speicherplatzprüfung vor der Installation.
+/// Nur für ZIP bekannt; bei allem anderen (oder einem unlesbaren Archiv) `None` – die Prüfung beim Entpacken bleibt.
+pub fn unpacked_size(archive: &Path, asset_name: &str) -> Option<u64> {
+    if !asset_name.to_lowercase().ends_with(".zip") {
+        return None;
+    }
+    let mut zip = zip::ZipArchive::new(File::open(archive).ok()?).ok()?;
+    let mut total: u64 = 0;
+    for index in 0..zip.len() {
+        total = total.saturating_add(zip.by_index_raw(index).ok()?.size());
+    }
+    Some(total)
+}
+
 /// Entpackt ein ZIP-Archiv nach `dest` (muss ein leeres, neu angelegtes Staging-Verzeichnis sein).
 pub fn extract_zip(
     archive: &Path,

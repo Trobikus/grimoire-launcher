@@ -1,6 +1,8 @@
 import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
-import type { CatalogEntry, Game, InstallProgress } from '../types';
+import type { CatalogEntry, DownloadItem, Game } from '../types';
+import { isPending, percentOf, stateLabel } from '../downloads';
+import './Downloads.css';
 import { api, errorMessage } from '../api';
 import { SkeletonGrid } from './Skeleton';
 import { Cover } from './Cover';
@@ -9,8 +11,9 @@ import { StorePage } from './StorePage';
 
 interface StoreProps {
   games: Game[];
-  installingIds: Set<string>;
-  installProgress: InstallProgress | null;
+  /** Download-Liste; der Eintrag eines Spiels bestimmt Fortschritt und Knopf. */
+  downloads: DownloadItem[];
+  onOpenDownloads: () => void;
   latestTags: Record<string, string>;
   onInstallStoreGame: (entry: CatalogEntry) => Promise<void>;
   onOpenGame: (id: string) => void;
@@ -27,8 +30,8 @@ interface ReleaseStatus {
 
 export function Store({
   games,
-  installingIds,
-  installProgress,
+  downloads,
+  onOpenDownloads,
   latestTags,
   onInstallStoreGame,
   onOpenGame,
@@ -119,25 +122,26 @@ export function Store({
           g.repo.owner.toLowerCase() === entry.owner.toLowerCase() &&
           g.repo.name.toLowerCase() === entry.name.toLowerCase(),
       ) ?? null;
-    const isInstalling = Boolean(game && installingIds.has(game.id));
+    const download = game ? downloads.find((d) => d.gameId === game.id) ?? null : null;
+    // „Unterwegs“: lädt, wartet oder pausiert. Ein gescheiterter Download lässt sich erneut starten.
+    const isInstalling = isPending(download);
+    const failed = download?.state === 'failed';
     const isInstalled = Boolean(game && game.install);
     const rel = releaseStatus[key];
     const latestTag = rel?.tag ?? (game ? latestTags[game.id] : null) ?? null;
     const updateAvailable = Boolean(isInstalled && game?.install && isNewerVersion(latestTag, game.install.tag));
     const noRelease = Boolean(rel?.noRelease);
-    const isPending = Boolean(actionPending[key]);
-    const progress = game && installProgress?.gameId === game.id ? installProgress : null;
-    const progressPct =
-      progress && progress.total ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100)) : null;
-    return { key, game, isInstalling, isInstalled, latestTag, updateAvailable, noRelease, isPending, progress, progressPct };
+    const progress = isInstalling ? download : null;
+    const progressPct = percentOf(progress);
+    return { key, game, isInstalling, failed, isInstalled, latestTag, updateAvailable, noRelease, isPending: Boolean(actionPending[key]), progress, progressPct };
   };
   type EntryState = ReturnType<typeof stateFor>;
 
   const renderBadge = (s: EntryState) =>
     s.isInstalling ? (
       <div className="store-card__badge store-card__badge--installing">
-        <span className="pulse" />
-        Wird installiert…
+        {s.progress?.state !== 'paused' && s.progress?.state !== 'queued' && <span className="pulse" />}
+        {s.progress ? stateLabel(s.progress) : 'Wird installiert…'}
       </div>
     ) : s.updateAvailable ? (
       <div className="store-card__badge store-card__badge--update">Update</div>
@@ -151,7 +155,7 @@ export function Store({
     s.isInstalling && s.progress ? (
       <div className="store-card__progress">
         <div className="store-card__progress-bar">
-          <div className="store-card__progress-fill" style={{ width: `${s.progressPct ?? 100}%` }} />
+          <div className="store-card__progress-fill" style={{ width: `${s.progressPct ?? 0}%` }} />
         </div>
         <div className="store-card__progress-text">
           <span>{formatBytes(s.progress.downloaded)}</span>
@@ -161,14 +165,21 @@ export function Store({
             </span>
           ) : null}
         </div>
+        <button type="button" className="dlbox__link" onClick={onOpenDownloads}>
+          In den Downloads anzeigen
+        </button>
       </div>
     ) : null;
 
   const renderAction = (entry: CatalogEntry, s: EntryState) =>
     s.isInstalling ? (
       <button type="button" className="btn btn--disabled" disabled>
-        <span className="pulse" />
-        {s.progressPct !== null ? `${s.progressPct}%` : 'Installiert…'}
+        {s.progress?.state === 'downloading' && <span className="pulse" />}
+        {s.progress?.state === 'downloading' && s.progressPct !== null ? `${s.progressPct}%` : s.progress ? stateLabel(s.progress) : 'Installiert…'}
+      </button>
+    ) : s.failed ? (
+      <button type="button" className="btn btn--accent" disabled={s.isPending} onClick={() => handleAction(entry)}>
+        ↻ Erneut versuchen
       </button>
     ) : s.updateAvailable ? (
       <button type="button" className="btn btn--accent" disabled={s.isPending} onClick={() => handleAction(entry)}>

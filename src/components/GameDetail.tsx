@@ -1,8 +1,10 @@
 import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
-import type { Game, InstallProgress, ReleaseInfo, RunningSession } from '../types';
+import type { Game, DownloadItem, ReleaseInfo, RunningSession } from '../types';
 import { api, errorMessage } from '../api';
-import { formatBytes, formatClock, formatDateTime, formatDaysAgo, formatPlaytimeLong, formatRelativeDay } from '../format';
+import { isPending, percentOf, stateLabel } from '../downloads';
+import './Downloads.css';
+import { formatBytes, formatClock, formatEta, formatSpeed, formatDateTime, formatDaysAgo, formatPlaytimeLong, formatRelativeDay } from '../format';
 import { Cover } from './Cover';
 import { gameIsRunning } from './GameCard';
 
@@ -10,9 +12,10 @@ interface GameDetailProps {
   game: Game;
   running: RunningSession | null;
   /** Installation läuft gerade (Doppelschutz aus dem Backend). */
-  installing: boolean;
+  /** Eintrag dieses Spiels in der Download-Liste (null = nichts unterwegs). */
+  download: DownloadItem | null;
+  onOpenDownloads: () => void;
   /** Fortschritt des laufenden Downloads dieses Spiels, sonst `null`. */
-  installProgress: InstallProgress | null;
   onBack: () => void;
   onPlay: () => void;
   onInstall: () => void;
@@ -40,7 +43,7 @@ type CheckState =
   | { status: 'update'; info: ReleaseInfo }
   | { status: 'error'; message: string };
 
-export function GameDetail({ game, running, installing, installProgress, onBack, onPlay, onInstall, onEdit, onRemove, onOpenFolder }: GameDetailProps) {
+export function GameDetail({ game, running, download, onOpenDownloads, onBack, onPlay, onInstall, onEdit, onRemove, onOpenFolder }: GameDetailProps) {
   const isRunning = gameIsRunning(running, game.id);
   const now = useNow(isRunning);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -51,10 +54,10 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
   const repo = game.repo;
   const installed = game.install;
   const notInstalled = Boolean(repo) && !installed;
-  const progressPercent =
-    installProgress && installProgress.total
-      ? Math.min(100, Math.round((installProgress.downloaded / installProgress.total) * 100))
-      : null;
+  // „Unterwegs“ heißt: lädt, wartet oder pausiert. Ein gescheiterter Download lässt sich erneut starten.
+  const installing = isPending(download);
+  const failed = download?.state === 'failed' ? download : null;
+  const progressPercent = percentOf(download);
 
   const checkUpdate = async () => {
     if (!repo) return;
@@ -102,9 +105,11 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
           <div className="detail__actions">
             {notInstalled ? (
               <div className="installbox">
-                <button type="button" className="btn btn--primary" onClick={startInstall} disabled={installing}>
-                  {installing ? 'Installieren…' : '⬇ Installieren'}
-                </button>
+                {!installing && (
+                  <button type="button" className="btn btn--primary" onClick={startInstall}>
+                    {failed ? '↻ Erneut versuchen' : '⬇ Installieren'}
+                  </button>
+                )}
                 <p className="muted installbox__meta">
                   Quelle: <code>{repo!.owner}/{repo!.name}</code> · noch nicht installiert
                 </p>
@@ -123,20 +128,57 @@ export function GameDetail({ game, running, installing, installProgress, onBack,
               </button>
             )}
 
-            {installing && (
-              <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent ?? undefined}>
-                <div className="progress__bar" style={{ width: `${progressPercent ?? 8}%` }} />
-                <span className="progress__label">
-                  {progressPercent !== null
-                    ? `${progressPercent} %`
-                    : installProgress
-                      ? formatBytes(installProgress.downloaded)
-                      : 'Vorbereiten…'}
-                </span>
+            {installing && download && (
+              <div className="dlbox">
+                <div className="dlbox__line">
+                  <span className="dlbox__state">
+                    {stateLabel(download)}
+                    {progressPercent !== null && download.downloaded > 0 ? ` · ${progressPercent} %` : ''}
+                  </span>
+                  <span>
+                    {download.state === 'downloading' && download.speedBps > 0
+                      ? `${formatSpeed(download.speedBps)}${download.etaSeconds !== null ? ` · noch ${formatEta(download.etaSeconds)}` : ''}`
+                      : download.total
+                        ? `${formatBytes(download.downloaded)} von ${formatBytes(download.total)}`
+                        : ''}
+                  </span>
+                </div>
+                <div
+                  className={`dl-bar dl-bar--big${download.state === 'preparing' || download.state === 'verifying' || download.state === 'installing' ? ' dl-bar--busy' : ''}`}
+                  role="progressbar"
+                  aria-label={`Download ${game.title}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent ?? undefined}
+                >
+                  <div
+                    className="dl-bar__fill"
+                    style={{ width: `${download.state === 'verifying' || download.state === 'installing' || download.state === 'preparing' ? 100 : (progressPercent ?? 0)}%` }}
+                  />
+                </div>
+                <button type="button" className="dlbox__link" onClick={onOpenDownloads}>
+                  In den Downloads anzeigen
+                </button>
               </div>
             )}
 
-            {repo && installed && !installing && (
+            {failed && (
+              <div className="dlbox">
+                <p className="dlbox__error" role="alert">
+                  {failed.error ?? 'Der Download ist fehlgeschlagen.'}
+                </p>
+                {installed && (
+                  <button type="button" className="btn dl-btn" onClick={startInstall}>
+                    ↻ Erneut versuchen
+                  </button>
+                )}
+                <button type="button" className="dlbox__link" onClick={onOpenDownloads}>
+                  In den Downloads anzeigen
+                </button>
+              </div>
+            )}
+
+            {repo && installed && !installing && !failed && (
               <div className="versionbox">
                 <span className="versionbox__tag" title={installed.assetName}>
                   ✓ {installed.tag}

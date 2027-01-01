@@ -1,7 +1,7 @@
 //! Download und Installation von GitHub-Release-Assets in die Bibliothek.
 //!
-//! Ablauf (in einem eigenen Thread, damit die UI weiter reagiert):
-//! Release abrufen → Asset streamen (`install:progress`-Events) → Archiv
+//! Ablauf (im Arbeits-Thread der Download-Verwaltung, damit die UI weiter reagiert):
+//! Release abrufen → Asset streamen (Fortschritt über `downloads.rs`) → Archiv
 //! entpacken (ZIP / TAR.GZ) bzw. Einzeldatei ablegen → ausführbare Datei
 //! finden → Spiel in der Bibliothek registrieren (`install` + `exe_path`).
 
@@ -17,73 +17,24 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
     archive::{self, ArchiveLimits},
+    diskspace,
+    downloads::{Hooks, Phase, RateLimiter, Signal, Stop, checkpoint},
     github,
     model::RepoLink,
 };
 
-/// Ereignisnamen für die Installation.
-pub const EVENT_INSTALL_PROGRESS: &str = "install:progress";
+/// Ereignisname für das Ergebnis einer Installation (Fortschritt: `downloads:changed`, siehe `downloads.rs`).
 pub const EVENT_INSTALL_FINISHED: &str = "install:finished";
 
-/// Fortschritt eines laufenden Downloads.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallProgress {
-    pub game_id: String,
-    pub downloaded: u64,
-    /// Gesamtgröße laut GitHub-API; `null`, wenn unbekannt.
-    pub total: Option<u64>,
-}
-
-/// Ergebnis einer Installation (Erfolg oder Fehler mit Meldung).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallFinished {
-    pub game_id: String,
-    pub error: Option<String>,
-    pub tag: Option<String>,
-}
-
-/// Wie oft der Fortschritt an das Frontend gemeldet wird.
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
-
-/// Führt die Installation im Hintergrund aus. Kehrt sofort zurück; das Ergebnis
-/// kommt als `install:finished`-Event. Der Aufrufer sperrt vorher kurz den State,
-/// um Doppelinstallationen und Starts während der Installation auszuschließen.
-pub fn start_install(app: AppHandle, state: crate::commands::SharedState, game_id: String) {
-    std::thread::Builder::new()
-        .name(format!("install-{game_id}"))
-        .spawn(move || {
-            let result = run_install(&app, &state, &game_id);
-            // Der installierende-Schutz wird immer aufgehoben – auch bei Fehlern.
-            {
-                let mut st = crate::commands::lock(&state);
-                st.installing.remove(&game_id);
-            }
-            let (error, tag) = match result {
-                Ok(tag) => (None, Some(tag)),
-                Err(err) => {
-                    eprintln!("[install] {game_id}: {err}");
-                    (Some(err), None)
-                }
-            };
-            let _ = app.emit(
-                EVENT_INSTALL_FINISHED,
-                InstallFinished {
-                    game_id: game_id.clone(),
-                    error,
-                    tag,
-                },
-            );
-        })
-        .expect("install thread starts");
-}
-
-fn run_install(
+/// Lädt und installiert das neueste Release eines Spiels. Läuft im Arbeits-Thread der Download-Verwaltung
+/// (`downloads.rs`), die über `hooks` Fortschritt erfährt und Pause/Abbruch mitteilt.
+pub fn run_install(
     app: &AppHandle,
     state: &crate::commands::SharedState,
     game_id: &str,
-) -> Result<String, String> {
+    hooks: &dyn Hooks,
+) -> Result<String, Stop> {
+    hooks.phase(Phase::Preparing);
     // Spiel + Repo-Verknüpfung aus der Bibliothek lesen.
     let (repo, installed_tag): (RepoLink, Option<String>) = {
         let st = crate::commands::lock(state);
@@ -102,9 +53,12 @@ fn run_install(
     };
 
     // Paketquelle wählen: Spiele des Kontosystems kommen von der Website (über das Konto), alles andere aus dem
-    // GitHub-Release. Immer frisch holen (kein Cache – kurz vor dem Download zählt Aktualität).
+    // GitHub-Release. Immer frisch holen (kein Cache – kurz vor dem Download zählt Aktualität). Das gilt auch beim
+    // Fortsetzen: Der Link der Website ist nur kurz gültig, die Datei wird an ihrer Kennung wiedererkannt.
     let package = select_package(app, &repo)?;
     let (release_tag, asset) = (package.tag.clone(), package.asset.clone());
+    hooks.package(&release_tag, (asset.size > 0).then_some(asset.size));
+    checkpoint(hooks)?;
 
     // Nie auf eine ältere Version zurückfallen: Ein manipuliertes oder zurückgesetztes Release darf
     // keine alte (womöglich verwundbare) Fassung über die installierte neuere legen.
@@ -124,10 +78,23 @@ fn run_install(
             st.store.install_dir_for(game_id, custom_root.as_deref()),
         )
     };
-    let downloaded = download(app, game_id, &asset, &package.identity, package.from_server, &download_dir)?;
+
+    // Speicherplatz vor dem ersten Byte prüfen: der noch fehlende Teil des Downloads plus die Installation
+    // (mindestens so groß wie das Paket; die genaue Größe steht erst nach dem Download fest, siehe unten).
+    let already = existing_bytes(&download_dir, &asset, &package.identity);
+    hooks.progress(already, (asset.size > 0).then_some(asset.size));
+    diskspace::ensure_space(
+        diskspace::volume_of(&download_dir).as_ref(),
+        asset.size.saturating_sub(already),
+        diskspace::volume_of(&install_dir).as_ref(),
+        asset.size,
+    )?;
+
+    let downloaded = download(hooks, &asset, &package.identity, package.from_server, &download_dir)?;
 
     // Vertrauensprüfung (Signatur + Hash) – vor jedem Entpacken oder Ausführen. Bei Ablehnung wird
     // der Download verworfen und nichts an der bestehenden Installation geändert.
+    hooks.phase(Phase::Verifying);
     if let Err(err) = verify_trust(
         &repo,
         &release_tag,
@@ -136,11 +103,30 @@ fn run_install(
         &downloaded,
     ) {
         let _ = fs::remove_dir_all(&download_dir);
-        return Err(err);
+        return Err(err.into());
+    }
+    checkpoint(hooks)?;
+
+    // Ein laufendes Spiel hält seine Dateien offen: nicht erst beim Austausch scheitern, sondern verständlich
+    // melden. Der fertige Download bleibt liegen, „Erneut versuchen“ installiert ihn ohne neues Laden.
+    let running = {
+        let st = crate::commands::lock(state);
+        st.tracker.active().is_some_and(|a| a.game_id == game_id)
+    };
+    if running {
+        return Err("Das Spiel läuft gerade und kann deshalb nicht aktualisiert werden. Beende es und klicke dann auf „Erneut versuchen“ – der Download ist bereits fertig.".into());
+    }
+
+    // Jetzt ist die entpackte Größe bekannt (bei ZIP genau): Passt die Installation auf das Ziellaufwerk?
+    // Die bisherige Installation bleibt bis zum Abschluss als Sicherung liegen und gibt vorher keinen Platz frei.
+    let unpacked = archive::unpacked_size(&downloaded, &asset.name).unwrap_or(asset.size);
+    if let Err(err) = diskspace::ensure_space(None, 0, diskspace::volume_of(&install_dir).as_ref(), unpacked) {
+        return Err(format!("{err} Der Download ist bereits fertig; „Erneut versuchen“ installiert ihn ohne neues Laden.").into());
     }
 
     // Transaktionale Installation: Staging → Validierung → Austausch → Library speichern.
     // Bei jedem Fehler bleibt die vorherige Installation (und der Library-Eintrag) unverändert.
+    hooks.phase(Phase::Installing);
     let limits = ArchiveLimits::default();
     let installed_at = crate::timeutil::format_iso(crate::timeutil::now_ms());
     let dir_string = install_dir.to_string_lossy().to_string();
@@ -151,7 +137,7 @@ fn run_install(
         &asset.name,
         &install_dir,
         &limits,
-        &|| false,
+        &|| hooks.signal() == Signal::Cancel,
         |exe_path| {
             let mut st = crate::commands::lock(state);
             let game = st
@@ -192,7 +178,10 @@ fn run_install(
         Err(err) => {
             // Das heruntergeladene Paket wird verworfen (ein neuer Versuch lädt frisch); die alte Installation ist unberührt.
             let _ = fs::remove_dir_all(&download_dir);
-            Err(err)
+            if hooks.signal() == Signal::Cancel {
+                return Err(Stop::Cancelled);
+            }
+            Err(err.into())
         }
     }
 }
@@ -390,16 +379,59 @@ impl PartialMeta {
     }
 }
 
+/// Liest die Notiz zum angefangenen Download im Ordner `dir` für genau diese Datei.
+fn read_meta(dir: &Path, asset_name: &str) -> Option<PartialMeta> {
+    let bytes = fs::read(dir.join(format!("{asset_name}.part.json"))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Wie viele Bytes dieses Downloads schon auf der Platte liegen (angefangen oder fertig, noch nicht installiert).
+fn existing_bytes(dir: &Path, asset: &github::AssetInfo, identity: &str) -> u64 {
+    if read_meta(dir, &asset.name) != Some(PartialMeta::of(asset, identity)) {
+        return 0;
+    }
+    let len = |path: PathBuf| fs::metadata(path).map(|m| m.len()).ok();
+    let bytes = len(dir.join(&asset.name))
+        .or_else(|| len(dir.join(format!("{}.part", asset.name))))
+        .unwrap_or(0);
+    if asset.size > 0 && bytes > asset.size { 0 } else { bytes }
+}
+
+/// Stand eines angefangenen Downloads im Ordner `dir`: (geladene Bytes, Gesamtgröße; 0 = unbekannt).
+/// Für die Anzeige pausierter Einträge nach einem Neustart des Launchers.
+pub fn partial_progress(dir: &Path) -> Option<(u64, u64)> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(asset_name) = name.strip_suffix(".part.json") else { continue };
+        let Some(meta) = read_meta(dir, asset_name) else { continue };
+        let len = |path: PathBuf| fs::metadata(path).map(|m| m.len()).ok();
+        let bytes = len(dir.join(asset_name))
+            .or_else(|| len(dir.join(format!("{asset_name}.part"))))
+            .unwrap_or(0);
+        return Some((if meta.size > 0 { bytes.min(meta.size) } else { bytes }, meta.size));
+    }
+    None
+}
+
+/// So lange darf der Server schweigen, bevor der Download als abgebrochen gilt (er lässt sich dann fortsetzen).
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// So oft wird beim Warten auf das Netz geprüft, ob der Nutzer pausiert oder abgebrochen hat.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Lädt das Asset nach `dir` (mit Fortsetzen eines abgebrochenen Downloads per HTTP-Range),
 /// prüft Größe und SHA-256 und liefert den Pfad der fertigen Datei.
+///
+/// Pause, Abbruch und Bandbreitenlimit kommen über `hooks` und wirken sofort, auch wenn das Netz gerade
+/// hängt. Bei Pause bleibt die angefangene Datei (`.part`) liegen.
 fn download(
-    app: &AppHandle,
-    game_id: &str,
+    hooks: &dyn Hooks,
     asset: &github::AssetInfo,
     identity: &str,
     from_server: bool,
     dir: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Stop> {
     fs::create_dir_all(dir)
         .map_err(|e| format!("Download-Ordner konnte nicht angelegt werden: {e}"))?;
     let target = dir.join(&asset.name);
@@ -408,10 +440,7 @@ fn download(
     let meta = PartialMeta::of(asset, identity);
 
     // Nur denselben Download fortsetzen; alles andere im Ordner ist veraltet.
-    let same_download = fs::read(&meta_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<PartialMeta>(&bytes).ok())
-        .is_some_and(|old| old == meta);
+    let same_download = read_meta(dir, &asset.name).is_some_and(|old| old == meta);
     if !same_download {
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir)
@@ -420,19 +449,89 @@ fn download(
         fs::write(&meta_path, json)
             .map_err(|e| format!("Download-Info konnte nicht gespeichert werden: {e}"))?;
     }
-    let mut offset = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    if asset.size > 0 && offset > asset.size {
-        offset = 0;
-    }
 
     let max_download = ArchiveLimits::default().max_download_bytes;
     if asset.size > max_download {
         return Err(format!(
             "Download abgelehnt: {} Bytes überschreiten das Limit von {max_download} Bytes.",
             asset.size
-        ));
+        )
+        .into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let total = (asset.size > 0).then_some(asset.size);
+
+    // Schon vollständig geladen, aber noch nicht installiert (z. B. weil das Spiel lief): nur erneut prüfen.
+    if same_download && target.is_file() {
+        hooks.phase(Phase::Verifying);
+        if verify_file(&target, asset.size, asset.sha256.as_deref()).is_ok() {
+            hooks.progress(fs::metadata(&target).map(|m| m.len()).unwrap_or(asset.size), total);
+            return Ok(target);
+        }
+        let _ = fs::remove_file(&target);
+    }
+
+    let mut offset = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if asset.size > 0 && offset > asset.size {
+        offset = 0;
+    }
+
+    if offset == 0 || total != Some(offset) {
+        hooks.phase(Phase::Downloading);
+        hooks.progress(offset, total);
+        tauri::async_runtime::block_on(transfer(hooks, asset, from_server, &part, offset, total, max_download))?;
+    }
+
+    hooks.phase(Phase::Verifying);
+    if let Err(err) = verify_file(&part, asset.size, asset.sha256.as_deref()) {
+        // Beschädigte Datei verwerfen, damit der nächste Versuch sauber neu beginnt.
+        let _ = fs::remove_dir_all(dir);
+        return Err(err.into());
+    }
+    if asset.sha256.is_none() {
+        eprintln!(
+            "[install] {}: GitHub liefert keine Prüfsumme, nur die Größe wurde geprüft.",
+            asset.name
+        );
+    }
+    // Die Notiz bleibt bis zum Ende der Installation liegen: Daran wird die fertige Datei wiedererkannt.
+    fs::rename(&part, &target)
+        .map_err(|e| format!("Datei konnte nicht fertiggestellt werden: {e}"))?;
+    Ok(target)
+}
+
+/// Wartet auf `future` und prüft währenddessen regelmäßig das Signal des Nutzers. Kommt länger als
+/// [`STALL_TIMEOUT`] nichts, liefert die Funktion `Ok(None)`.
+async fn interruptible<T>(
+    hooks: &dyn Hooks,
+    future: impl std::future::Future<Output = T>,
+) -> Result<Option<T>, Stop> {
+    let mut future = std::pin::pin!(future);
+    let started = Instant::now();
+    loop {
+        match tokio::time::timeout(POLL_INTERVAL, &mut future).await {
+            Ok(value) => return Ok(Some(value)),
+            Err(_) => {
+                checkpoint(hooks)?;
+                if started.elapsed() >= STALL_TIMEOUT {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+/// Die eigentliche Übertragung: streamt ab `offset` in die `.part`-Datei.
+async fn transfer(
+    hooks: &dyn Hooks,
+    asset: &github::AssetInfo,
+    from_server: bool,
+    part: &Path,
+    mut offset: u64,
+    total: Option<u64>,
+    max_download: u64,
+) -> Result<(), Stop> {
+    const RESUME_HINT: &str = "Der Download lässt sich in der Download-Liste fortsetzen.";
+    let client = reqwest::Client::builder()
         .user_agent(concat!("Grimoire-Launcher/", env!("CARGO_PKG_VERSION")))
         // Die Website liefert die Datei selbst aus: einem Link dort wird nie auf eine andere Adresse gefolgt.
         .redirect(if from_server {
@@ -441,106 +540,100 @@ fn download(
             reqwest::redirect::Policy::default()
         })
         .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(6 * 60 * 60))
         .build()
         .map_err(|e| format!("HTTP-Client konnte nicht gestartet werden: {e}"))?;
-    let total = (asset.size > 0).then_some(asset.size);
+    let mut request = client
+        .get(&asset.url)
+        .header("Accept", "application/octet-stream");
+    if offset > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    }
+    let mut response = match interruptible(hooks, request.send()).await? {
+        Some(Ok(response)) => response,
+        Some(Err(e)) => return Err(format!("Download nicht möglich: {}. {RESUME_HINT}", e.without_url()).into()),
+        None => return Err(format!("Download nicht möglich: Der Server antwortet nicht. {RESUME_HINT}").into()),
+    };
+    let status = response.status();
+    if from_server && status == reqwest::StatusCode::FORBIDDEN {
+        return Err("Der Download-Link ist abgelaufen oder das Spiel gehört nicht mehr zu deinem Konto. „Erneut versuchen“ setzt den Download fort.".into());
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("Zu viele Downloads in kurzer Zeit. Bitte versuche es in einigen Minuten noch einmal.".into());
+    }
+    if !status.is_success() {
+        return Err(format!("Download fehlgeschlagen: Server antwortete mit {status}").into());
+    }
+    // 206 = Server setzt fort; 200 = Server schickt alles neu.
+    let resumed = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+    if !resumed {
+        offset = 0;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(resumed)
+        .truncate(!resumed)
+        .open(part)
+        .map_err(|e| io_message("Datei konnte nicht angelegt werden", &e))?;
+    let total = total.or_else(|| response.content_length().map(|len| len + offset));
 
-    if offset == 0 || total != Some(offset) {
-        let mut request = client
-            .get(&asset.url)
-            .header("Accept", "application/octet-stream");
-        if offset > 0 {
-            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    let mut downloaded = offset;
+    let mut limiter = RateLimiter::new(Instant::now());
+    hooks.progress(downloaded, total);
+    loop {
+        // Auch bei ununterbrochenem Datenstrom zwischen zwei Blöcken auf Pause/Abbruch achten.
+        if let Err(stop) = checkpoint(hooks) {
+            let _ = file.flush();
+            return Err(stop);
         }
-        let mut response = request
-            .send()
-            .map_err(|e| format!("Download nicht möglich: {e}"))?;
-        let status = response.status();
-        if from_server && status == reqwest::StatusCode::FORBIDDEN {
-            return Err("Der Download-Link ist abgelaufen oder das Spiel gehört nicht mehr zu deinem Konto. Ein erneuter Klick auf Installieren setzt den Download fort.".into());
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err("Zu viele Downloads in kurzer Zeit. Bitte versuche es in einigen Minuten noch einmal.".into());
-        }
-        if !status.is_success() {
-            return Err(format!(
-                "Download fehlgeschlagen: Server antwortete mit {status}"
-            ));
-        }
-        // 206 = Server setzt fort; 200 = Server schickt alles neu.
-        let resumed = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
-        if !resumed {
-            offset = 0;
-        }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resumed)
-            .truncate(!resumed)
-            .open(&part)
-            .map_err(|e| format!("Datei konnte nicht angelegt werden: {e}"))?;
-        let total = total.or_else(|| response.content_length().map(|len| len + offset));
-
-        let mut downloaded = offset;
-        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
-        let mut buffer = vec![0u8; 256 * 1024];
-        loop {
-            let read = response.read(&mut buffer).map_err(|e| {
-                format!(
-                    "Download brach ab: {e}. Ein erneuter Klick auf Installieren setzt ihn fort."
+        let chunk = match interruptible(hooks, response.chunk()).await {
+            Ok(Some(Ok(Some(chunk)))) => chunk,
+            Ok(Some(Ok(None))) => break,
+            Ok(Some(Err(e))) => {
+                let _ = file.flush();
+                return Err(format!("Download brach ab: {}. {RESUME_HINT}", e.without_url()).into());
+            }
+            Ok(None) => {
+                let _ = file.flush();
+                return Err(format!(
+                    "Download brach ab: seit {} Sekunden kommen keine Daten mehr. {RESUME_HINT}",
+                    STALL_TIMEOUT.as_secs()
                 )
-            })?;
-            if read == 0 {
+                .into());
+            }
+            Err(stop) => {
+                // Pause/Abbruch: Das bisher Geladene liegt vollständig in der `.part`-Datei.
+                let _ = file.flush();
+                return Err(stop);
+            }
+        };
+        file.write_all(&chunk)
+            .map_err(|e| io_message("Schreiben fehlgeschlagen", &e))?;
+        downloaded += chunk.len() as u64;
+        if downloaded > max_download {
+            return Err("Download abgelehnt: Das Limit für die Paketgröße wurde überschritten.".into());
+        }
+        hooks.progress(downloaded, total);
+
+        // Bandbreitenlimit: in kurzen Schritten warten, damit Pause, Abbruch und ein geändertes Limit sofort greifen.
+        let mut pending = chunk.len() as u64;
+        loop {
+            let delay = limiter.delay(Instant::now(), pending, hooks.limit_bps());
+            pending = 0;
+            if delay.is_zero() {
                 break;
             }
-            file.write_all(&buffer[..read])
-                .map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
-            downloaded += read as u64;
-            if downloaded > max_download {
-                return Err(
-                    "Download abgelehnt: Das Limit für die Paketgröße wurde überschritten.".into(),
-                );
-            }
-            if last_emit.elapsed() >= PROGRESS_INTERVAL {
-                last_emit = Instant::now();
-                let _ = app.emit(
-                    EVENT_INSTALL_PROGRESS,
-                    InstallProgress {
-                        game_id: game_id.to_string(),
-                        downloaded,
-                        total,
-                    },
-                );
+            tokio::time::sleep(delay.min(RateLimiter::MAX_DELAY)).await;
+            if let Err(stop) = checkpoint(hooks) {
+                let _ = file.flush();
+                return Err(stop);
             }
         }
-        file.flush()
-            .map_err(|e| format!("Schreiben fehlgeschlagen: {e}"))?;
-        let _ = app.emit(
-            EVENT_INSTALL_PROGRESS,
-            InstallProgress {
-                game_id: game_id.to_string(),
-                downloaded,
-                total,
-            },
-        );
     }
-
-    if let Err(err) = verify_file(&part, asset.size, asset.sha256.as_deref()) {
-        // Beschädigte Datei verwerfen, damit der nächste Versuch sauber neu beginnt.
-        let _ = fs::remove_dir_all(dir);
-        return Err(err);
-    }
-    if asset.sha256.is_none() {
-        eprintln!(
-            "[install] {}: GitHub liefert keine Prüfsumme, nur die Größe wurde geprüft.",
-            asset.name
-        );
-    }
-    fs::rename(&part, &target)
-        .map_err(|e| format!("Datei konnte nicht fertiggestellt werden: {e}"))?;
-    let _ = fs::remove_file(&meta_path);
-    Ok(target)
+    file.flush()
+        .map_err(|e| io_message("Schreiben fehlgeschlagen", &e))?;
+    hooks.progress(downloaded, total);
+    Ok(())
 }
 
 /// Prüft Größe (falls bekannt) und SHA-256 (falls bekannt) einer heruntergeladenen Datei.
@@ -1430,6 +1523,286 @@ mod tests {
             "Groß-/Kleinschreibung egal"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---------------------------------------------------------------- Download (gegen einen lokalen Testserver)
+
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+    };
+
+    /// Kleiner HTTP-Server für Tests: liefert `data`, versteht `Range` (abschaltbar) und kann langsam senden.
+    struct TestServer {
+        url: String,
+        requests: Arc<AtomicUsize>,
+        ranges: Arc<Mutex<Vec<Option<u64>>>>,
+    }
+
+    fn serve(data: Vec<u8>, honor_range: bool, slow: bool) -> TestServer {
+        use std::io::{BufRead as _, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/spiel.zip", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let (req_count, seen) = (requests.clone(), ranges.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let data = data.clone();
+                let (req_count, seen) = (req_count.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut range = None;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            range = value.trim().trim_end_matches('-').parse::<u64>().ok();
+                        }
+                    }
+                    req_count.fetch_add(1, Ordering::SeqCst);
+                    seen.lock().unwrap().push(range);
+                    let start = if honor_range { range.unwrap_or(0) as usize } else { 0 };
+                    let body = &data[start.min(data.len())..];
+                    let head = if honor_range && range.is_some() {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+                            body.len(),
+                            data.len().saturating_sub(1),
+                            data.len()
+                        )
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    };
+                    if stream.write_all(head.as_bytes()).is_err() {
+                        return;
+                    }
+                    for piece in body.chunks(8 * 1024) {
+                        if stream.write_all(piece).is_err() {
+                            return; // Client hat aufgelegt (Pause/Abbruch).
+                        }
+                        if slow {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                });
+            }
+        });
+        TestServer { url, requests, ranges }
+    }
+
+    /// Attrappe der Download-Verwaltung: merkt sich den Fortschritt und kann an einer Stelle ein Signal setzen.
+    struct TestHooks {
+        signal: AtomicU8,
+        limit: AtomicU64,
+        downloaded: AtomicU64,
+        /// Ab dieser Bytezahl wird `then` gesetzt (0 = nie).
+        at: u64,
+        then: Signal,
+        phases: Mutex<Vec<Phase>>,
+    }
+
+    impl TestHooks {
+        fn new() -> Self {
+            Self::stopping_at(0, Signal::Run)
+        }
+        fn stopping_at(at: u64, then: Signal) -> Self {
+            Self {
+                signal: AtomicU8::new(Signal::Run as u8),
+                limit: AtomicU64::new(0),
+                downloaded: AtomicU64::new(0),
+                at,
+                then,
+                phases: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Hooks for TestHooks {
+        fn signal(&self) -> Signal {
+            match self.signal.load(Ordering::SeqCst) {
+                1 => Signal::Pause,
+                2 => Signal::Cancel,
+                3 => Signal::Requeue,
+                _ => Signal::Run,
+            }
+        }
+        fn limit_bps(&self) -> u64 {
+            self.limit.load(Ordering::SeqCst)
+        }
+        fn phase(&self, phase: Phase) {
+            self.phases.lock().unwrap().push(phase);
+        }
+        fn package(&self, _tag: &str, _total: Option<u64>) {}
+        fn progress(&self, downloaded: u64, _total: Option<u64>) {
+            self.downloaded.store(downloaded, Ordering::SeqCst);
+            if self.at > 0 && downloaded >= self.at {
+                self.signal.store(self.then as u8, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn payload(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    fn sha256_hex(data: &[u8]) -> String {
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn asset_for(server: &TestServer, data: &[u8]) -> github::AssetInfo {
+        github::AssetInfo {
+            name: "spiel.zip".into(),
+            size: data.len() as u64,
+            url: server.url.clone(),
+            sha256: Some(sha256_hex(data)),
+        }
+    }
+
+    #[test]
+    fn download_fetches_verifies_and_reports_progress() {
+        let dir = temp_dir("dl-ok").join("downloads").join("spiel");
+        let data = payload(300_000);
+        let server = serve(data.clone(), true, false);
+        let asset = asset_for(&server, &data);
+        let hooks = TestHooks::new();
+        let file = download(&hooks, &asset, "kennung", false, &dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), data);
+        assert_eq!(hooks.downloaded.load(Ordering::SeqCst), data.len() as u64);
+        assert_eq!(*hooks.phases.lock().unwrap(), [Phase::Downloading, Phase::Verifying]);
+        assert_eq!(existing_bytes(&dir, &asset, "kennung"), data.len() as u64);
+
+        // Die fertige Datei wird wiedererkannt (z. B. „Erneut versuchen“ nach „Spiel läuft“): kein zweiter Abruf.
+        let again = download(&TestHooks::new(), &asset, "kennung", false, &dir).unwrap();
+        assert_eq!(again, file);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn paused_download_keeps_its_part_and_resumes_with_a_range_request() {
+        let dir = temp_dir("dl-pause").join("downloads").join("spiel");
+        let data = payload(1_500_000);
+        let server = serve(data.clone(), true, true);
+        let asset = asset_for(&server, &data);
+
+        let hooks = TestHooks::stopping_at(200_000, Signal::Pause);
+        assert_eq!(download(&hooks, &asset, "kennung", false, &dir), Err(Stop::Paused));
+        let partial = fs::metadata(dir.join("spiel.zip.part")).unwrap().len();
+        assert!(partial >= 200_000 && partial < data.len() as u64, "{partial}");
+        assert_eq!(partial_progress(&dir), Some((partial, data.len() as u64)));
+        assert_eq!(existing_bytes(&dir, &asset, "kennung"), partial);
+        assert_eq!(existing_bytes(&dir, &asset, "andere-datei"), 0);
+
+        // Fortsetzen: nur der Rest wird angefordert, das Ergebnis ist bitgleich.
+        let file = download(&TestHooks::new(), &asset, "kennung", false, &dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), data);
+        assert_eq!(*server.ranges.lock().unwrap(), [None, Some(partial)]);
+    }
+
+    #[test]
+    fn cancelled_and_requeued_downloads_stop_with_the_matching_reason() {
+        let data = payload(1_500_000);
+        let server = serve(data.clone(), true, true);
+        let asset = asset_for(&server, &data);
+        for (signal, expected) in [(Signal::Cancel, Stop::Cancelled), (Signal::Requeue, Stop::Requeued)] {
+            let dir = temp_dir("dl-stop").join("downloads").join("spiel");
+            let hooks = TestHooks::stopping_at(100_000, signal);
+            assert_eq!(download(&hooks, &asset, "kennung", false, &dir), Err(expected));
+        }
+    }
+
+    #[test]
+    fn server_without_range_support_restarts_the_download_cleanly() {
+        let dir = temp_dir("dl-norange").join("downloads").join("spiel");
+        let data = payload(1_200_000);
+        let server = serve(data.clone(), false, true);
+        let asset = asset_for(&server, &data);
+        let hooks = TestHooks::stopping_at(200_000, Signal::Pause);
+        assert_eq!(download(&hooks, &asset, "kennung", false, &dir), Err(Stop::Paused));
+        // Der Server ignoriert `Range` und schickt alles neu: Die Datei darf nicht doppelt anfangen.
+        let file = download(&TestHooks::new(), &asset, "kennung", false, &dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), data);
+    }
+
+    #[test]
+    fn a_different_file_discards_the_old_partial_download() {
+        let dir = temp_dir("dl-other").join("downloads").join("spiel");
+        let old = payload(1_200_000);
+        let server = serve(old.clone(), true, true);
+        let hooks = TestHooks::stopping_at(200_000, Signal::Pause);
+        assert_eq!(download(&hooks, &asset_for(&server, &old), "version-1", false, &dir), Err(Stop::Paused));
+
+        let new: Vec<u8> = payload(400_000).into_iter().rev().collect();
+        let server = serve(new.clone(), true, false);
+        let file = download(&TestHooks::new(), &asset_for(&server, &new), "version-2", false, &dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), new);
+        assert_eq!(*server.ranges.lock().unwrap(), [None], "die neue Version beginnt bei null");
+    }
+
+    #[test]
+    fn corrupt_download_is_rejected_and_discarded() {
+        let dir = temp_dir("dl-corrupt").join("downloads").join("spiel");
+        let data = payload(100_000);
+        let server = serve(data.clone(), true, false);
+        let mut asset = asset_for(&server, &data);
+        asset.sha256 = Some("0".repeat(64));
+        let err = download(&TestHooks::new(), &asset, "kennung", false, &dir).unwrap_err();
+        assert!(matches!(&err, Stop::Failed(m) if m.contains("SHA-256")), "{err:?}");
+        assert!(!dir.exists(), "eine beschädigte Datei bleibt nicht liegen");
+    }
+
+    #[test]
+    fn server_errors_and_unreachable_servers_fail_with_a_message() {
+        let dir = temp_dir("dl-fail").join("downloads").join("spiel");
+        // Port, auf dem niemand lauscht.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let asset = github::AssetInfo {
+            name: "spiel.zip".into(),
+            size: 10,
+            url: format!("http://127.0.0.1:{port}/spiel.zip"),
+            sha256: None,
+        };
+        let err = download(&TestHooks::new(), &asset, "kennung", false, &dir).unwrap_err();
+        assert!(matches!(&err, Stop::Failed(m) if m.starts_with("Download nicht möglich")), "{err:?}");
+    }
+
+    #[test]
+    fn bandwidth_limit_slows_the_download_down() {
+        let dir = temp_dir("dl-limit").join("downloads").join("spiel");
+        let data = payload(300_000);
+        let server = serve(data.clone(), true, false);
+        let asset = asset_for(&server, &data);
+        let hooks = TestHooks::new();
+        hooks.limit.store(200 * 1024, Ordering::SeqCst);
+        let started = Instant::now();
+        let file = download(&hooks, &asset, "kennung", false, &dir).unwrap();
+        let took = started.elapsed();
+        assert_eq!(fs::read(&file).unwrap(), data);
+        // 300 KB bei 200 KB/s: rund 1,5 s (ohne Limit wären es Millisekunden).
+        assert!(took >= Duration::from_millis(1000), "zu schnell: {took:?}");
+        assert!(took < Duration::from_secs(8), "zu langsam: {took:?}");
+    }
+
+    #[test]
+    fn partial_progress_of_an_empty_or_missing_folder_is_unknown() {
+        let dir = temp_dir("dl-none");
+        assert_eq!(partial_progress(&dir), None);
+        assert_eq!(partial_progress(&dir.join("fehlt")), None);
+    }
+
+    #[test]
+    fn unpacked_size_comes_from_the_zip_directory() {
+        let root = temp_dir("unpacked");
+        let zip = game_zip(&root, "1.0.0");
+        let expected = ("exe-1.0.0".len() + "1.0.0".len()) as u64;
+        assert_eq!(archive::unpacked_size(&zip, "spiel.zip"), Some(expected));
+        assert_eq!(archive::unpacked_size(&zip, "spiel.tar.gz"), None, "nur ZIP kennt die Größe vorab");
+        assert_eq!(archive::unpacked_size(&root.join("fehlt.zip"), "fehlt.zip"), None);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

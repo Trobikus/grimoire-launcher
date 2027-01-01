@@ -61,3 +61,47 @@ export const SearchIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M16 16l4.5 4.5" />
   </Icon>
 );
+
+/** Downloads: Pfeil in eine Ablage. */
+export const DownloadIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5" />
+    <path d="M4.5 17v2.5h15V17" />
+  </Icon>
+);
+
+/** Pausieren: zwei Balken. */
+export const PauseIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon width="16" height="16" {...p}>
+    <path d="M9 5v14M15 5v14" />
+  </Icon>
+);
+
+/** Fortsetzen / Spielen: Dreieck. */
+export const PlayIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon width="16" height="16" {...p}>
+    <path d="M8 5.5v13l10-6.5-10-6.5Z" />
+  </Icon>
+);
+
+/** Abbrechen / Entfernen: Kreuz. */
+export const CloseIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon width="16" height="16" {...p}>
+    <path d="M6 6l12 12M18 6 6 18" />
+  </Icon>
+);
+
+/** Erneut versuchen: Kreispfeil. */
+export const RetryIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon width="16" height="16" {...p}>
+    <path d="M19 12a7 7 0 1 1-2.2-5.1" />
+    <path d="M19 4.5V8h-3.5" />
+  </Icon>
+);
+
+/** Vorziehen: Pfeil nach oben. */
+export const UpIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon width="16" height="16" {...p}>
+    <path d="M12 19V6M6.5 11.5 12 6l5.5 5.5" />
+  </Icon>
+);

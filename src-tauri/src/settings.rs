@@ -31,7 +31,12 @@ pub struct Settings {
     pub install_dir: Option<String>,
     /// Desktop-Benachrichtigungen über neue Spiel- und Launcher-Versionen (nur wenn das Fenster nicht im Vordergrund ist).
     pub notifications: bool,
+    /// Bandbreitenlimit für Spiel-Downloads in KB/s (0 = unbegrenzt).
+    pub download_limit_kbps: u32,
 }
+
+/// Höchstes einstellbares Limit (1 GB/s); größere Werte sind Eingabefehler.
+pub const MAX_DOWNLOAD_LIMIT_KBPS: u32 = 1024 * 1024;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -40,6 +45,7 @@ impl Default for Settings {
             on_game_start: GameStartAction::default(),
             install_dir: None,
             notifications: true,
+            download_limit_kbps: 0,
         }
     }
 }
@@ -131,11 +137,12 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let mut store = SettingsStore::open(&dir);
         store
-            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray, install_dir: None, notifications: false })
+            .set(Settings { close_to_tray: true, on_game_start: GameStartAction::Tray, install_dir: None, notifications: false, download_limit_kbps: 2048 })
             .unwrap();
         let reopened = SettingsStore::open(&dir);
         assert!(reopened.get().close_to_tray);
         assert_eq!(reopened.get().on_game_start, GameStartAction::Tray);
+        assert_eq!(reopened.get().download_limit_kbps, 2048);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -150,6 +157,7 @@ mod tests {
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.on_game_start, GameStartAction::Keep);
         assert!(loaded.notifications, "ein fehlendes Feld übernimmt den Standard (an)");
+        assert_eq!(loaded.download_limit_kbps, 0, "ohne Angabe ist der Download unbegrenzt");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -160,9 +168,13 @@ mod tests {
             on_game_start: GameStartAction::Minimize,
             install_dir: Some("D:\\Spiele".into()),
             notifications: true,
+            download_limit_kbps: 5120,
         })
         .unwrap();
-        assert_eq!(json, r#"{"closeToTray":true,"onGameStart":"minimize","installDir":"D:\\Spiele","notifications":true}"#);
+        assert_eq!(
+            json,
+            r#"{"closeToTray":true,"onGameStart":"minimize","installDir":"D:\\Spiele","notifications":true,"downloadLimitKbps":5120}"#
+        );
     }
 
     #[test]
