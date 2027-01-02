@@ -6,6 +6,7 @@ import type { CatalogEntry, DownloadItem, Game, GameInput, GamePatch, RunningSes
 import { formatPlaytime, formatSpeed } from './format';
 import { isActive, isBusy, percentOf, stateLabel } from './downloads';
 import { isNewerVersion } from './version';
+import { attemptKey, autoUpdateActions } from './autoUpdate';
 import { gameMenuEntries, type GameMenuAction, type StopView } from './gameMenu';
 import { notifyOnce } from './notify';
 import { Library } from './components/Library';
@@ -77,6 +78,9 @@ const MENU_ICONS: Record<GameMenuAction, ReactNode> = {
   remove: <RemoveIcon />,
 };
 
+/** So oft wird ein wartendes automatisches Update ohne Ergebnis von selbst fortgesetzt, bevor der Launcher es lässt. */
+const AUTO_RESUME_LIMIT = 3;
+
 /** So viele Sekunden Geschwindigkeitsverlauf zeigt die Download-Seite. */
 const SPEED_HISTORY_SECONDS = 60;
 
@@ -110,6 +114,14 @@ function App() {
   const [completed, setCompleted] = useState<CompletedDownload[]>([]);
   const [speedHistory, setSpeedHistory] = useState<number[]>([]);
   const downloadsRef = useRef<DownloadItem[]>([]);
+  /** Die Download-Liste ist vom Backend geladen (vorher weiß der Launcher nicht, was schon unterwegs ist). */
+  const [downloadsReady, setDownloadsReady] = useState(false);
+  /** Automatische Updates: in dieser Sitzung schon angestoßene Versionen (Spiel@Version). */
+  const autoAttemptedRef = useRef(new Set<string>());
+  /** Automatische Updates: Spiele, für die gerade ein Aufruf ans Backend läuft. */
+  const autoBusyRef = useRef(new Set<string>());
+  /** Automatische Updates: wie oft ein wartender Eintrag je Spiel schon fortgesetzt wurde. */
+  const autoResumesRef = useRef<Record<string, number>>({});
   /** Zuletzt gesehener Stand je Spiel – auch nachdem der Eintrag die Liste verlassen hat. */
   const lastSeenRef = useRef<Record<string, DownloadItem>>({});
   /** gameId -> neueste bekannte Version (für die Update-Badges auf den Karten). */
@@ -170,19 +182,44 @@ function App() {
         return;
       }
       unlisteners.push(un);
-      api.getDownloads().then((items) => !disposed && applyDownloads(items)).catch((err) => setError(errorMessage(err)));
+      api
+        .getDownloads()
+        .then((items) => {
+          if (disposed) return;
+          applyDownloads(items);
+          setDownloadsReady(true);
+        })
+        .catch((err) => setError(errorMessage(err)));
     });
 
     api.onInstallFinished((result) => {
+      const last = lastSeenRef.current[result.gameId];
+      const isAuto = last?.isAuto ?? false;
+      const title = gamesRef.current.find((g) => g.id === result.gameId)?.title ?? 'Das Spiel';
+      delete autoResumesRef.current[result.gameId];
       if (result.error) {
-        setError(`Installation fehlgeschlagen: ${result.error}`);
+        if (isAuto) {
+          // Ein automatisches Update scheitert nie still: Meldung im Launcher und, im Hintergrund, auf dem Desktop.
+          setError(`Automatisches Update von ${title} fehlgeschlagen: ${result.error}`);
+          void notifyOnce(
+            `game-update-failed:${result.gameId}:${last?.tag ?? ''}`,
+            `Update für ${title} fehlgeschlagen`,
+            'Details stehen im Launcher auf der Seite „Downloads“.',
+          );
+        } else {
+          setError(`Installation fehlgeschlagen: ${result.error}`);
+        }
       } else if (result.tag) {
         const tag = result.tag;
         // Neuinstallation: Version direkt übernehmen.
         setLatestTags((prev) => ({ ...prev, [result.gameId]: tag }));
-        const isUpdate = lastSeenRef.current[result.gameId]?.isUpdate ?? false;
-        const isRepair = lastSeenRef.current[result.gameId]?.isRepair ?? false;
-        setCompleted((prev) => [{ gameId: result.gameId, tag, isUpdate, isRepair }, ...prev.filter((c) => c.gameId !== result.gameId)]);
+        const isUpdate = last?.isUpdate ?? false;
+        const isRepair = last?.isRepair ?? false;
+        setCompleted((prev) => [{ gameId: result.gameId, tag, isUpdate, isRepair, isAuto }, ...prev.filter((c) => c.gameId !== result.gameId)]);
+        if (isAuto) {
+          setNotice(`${title} wurde automatisch auf ${tag} aktualisiert.`);
+          void notifyOnce(`game-updated:${result.gameId}:${tag}`, `${title} wurde aktualisiert`, `Version ${tag} ist installiert.`);
+        }
         // Die Spieldateien sind neu: Ein altes Prüfergebnis gilt nicht mehr.
         setVerify((prev) => (prev && prev.gameId === result.gameId && prev.phase !== 'running' ? null : prev));
       }
@@ -240,10 +277,11 @@ function App() {
   }, [loaded, games.length, initialTabSet]);
 
   // Neue Spielversion gefunden: einmal pro Spiel und Version benachrichtigen (nur bei nicht fokussiertem Fenster).
+  // Spiele mit automatischen Updates melden sich erst, wenn die Version installiert ist (siehe onInstallFinished).
   useEffect(() => {
     for (const game of games) {
       const latest = latestTags[game.id];
-      if (game.repo && game.install && latest && isNewerVersion(latest, game.install.tag)) {
+      if (game.repo && game.install && !game.autoUpdate && latest && isNewerVersion(latest, game.install.tag)) {
         void notifyOnce(`game:${game.id}:${latest}`, `Update für ${game.title}`, `Version ${latest} ist verfügbar.`);
       }
     }
@@ -282,6 +320,40 @@ function App() {
     }, STOP_GRACE_MS);
     return () => window.clearTimeout(timer);
   }, [stopWaitingFor]);
+
+  // Läuft kein Spiel mehr (oder ein anderes), darf ein wartendes Update wieder von vorn versucht werden.
+  useEffect(() => {
+    autoResumesRef.current = {};
+  }, [runningId]);
+
+  // Automatische Updates: neue Versionen von selbst in die Warteschlange stellen, unterbrochene fortsetzen.
+  // Was zu tun ist, entscheidet autoUpdate.ts; Fehler der Installation selbst meldet onInstallFinished.
+  useEffect(() => {
+    if (!loaded || !downloadsReady) return;
+    const resumeBlocked = new Set(
+      Object.entries(autoResumesRef.current)
+        .filter(([, count]) => count >= AUTO_RESUME_LIMIT)
+        .map(([id]) => id),
+    );
+    const actions = autoUpdateActions({ games, latestTags, downloads, runningId, attempted: autoAttemptedRef.current, resumeBlocked });
+    for (const action of actions) {
+      if (autoBusyRef.current.has(action.gameId)) continue;
+      autoBusyRef.current.add(action.gameId);
+      let call: Promise<void>;
+      if (action.kind === 'start') {
+        autoAttemptedRef.current.add(attemptKey(action.gameId, action.tag));
+        call = api.startAutoUpdate(action.gameId);
+      } else {
+        autoResumesRef.current[action.gameId] = (autoResumesRef.current[action.gameId] ?? 0) + 1;
+        call = api.resumeDownload(action.gameId);
+      }
+      call
+        // Nicht gestartet (z. B. läuft das Spiel seit eben doch): kein Fehler für den Nutzer. Der Hinweis in der
+        // Spielansicht und das Update-Abzeichen bleiben, und „Aktualisieren“ geht weiterhin von Hand.
+        .catch((err) => console.info('[auto-update] nicht gestartet:', errorMessage(err)))
+        .finally(() => autoBusyRef.current.delete(action.gameId));
+    }
+  }, [loaded, downloadsReady, games, latestTags, downloads, runningId]);
 
   // Das Rechtsklick-Menü gehört zur Bibliotheksübersicht: Verlässt man sie oder verschwindet das Spiel, schließt es.
   const menuGame = menu && tab === 'library' && !selected ? (games.find((g) => g.id === menu.gameId) ?? null) : null;
@@ -498,6 +570,15 @@ function App() {
   const handleOpenFolder = async (id: string) => {
     try {
       await api.openGameFolder(id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const handleSetAutoUpdate = async (id: string, enabled: boolean) => {
+    try {
+      const updated = await api.setAutoUpdate(id, enabled);
+      setGames((prev) => prev.map((g) => (g.id === id ? updated : g)));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -763,6 +844,8 @@ function App() {
             onCancelVerify={() => void handleCancelVerify(selected.id)}
             onDismissVerify={() => setVerify(null)}
             onRepair={() => void handleRepair(selected.id)}
+            latestTag={latestTags[selected.id] ?? null}
+            onSetAutoUpdate={(enabled) => handleSetAutoUpdate(selected.id, enabled)}
             onOpenDownloads={() => {
               setTab('downloads');
               setSelectedId(null);

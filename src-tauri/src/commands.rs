@@ -613,11 +613,44 @@ pub async fn fetch_latest_release(
     .await?
 }
 
+/// Neueste Versionen eines Spiels mit ihren Patchnotizen (Text der GitHub-Releases, mit 10-Minuten-Cache).
+/// Ein Repo ohne öffentliche Releases liefert eine leere Liste.
+#[tauri::command]
+pub async fn fetch_release_notes(owner: String, name: String) -> Result<Vec<github::ReleaseNote>, String> {
+    off_main_thread(move || github::fetch_release_notes(owner.trim(), name.trim(), true)).await?
+}
+
+/// Schaltet die automatischen Updates eines Spiels ein oder aus (Standard: ein).
+#[tauri::command]
+pub fn set_auto_update(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    id: String,
+    enabled: bool,
+) -> Result<Game, String> {
+    let game = lock(state.inner()).store.set_auto_update(&id, enabled)?;
+    if !enabled {
+        downloads.0.release_auto(&id);
+    }
+    let _ = app.emit(EVENT_LIBRARY_CHANGED, ());
+    Ok(game)
+}
+
 /// Stellt Download + Installation des neuesten Releases in die Warteschlange. Kehrt sofort zurück;
 /// Fortschritt kommt als `downloads:changed`, das Ergebnis als `install:finished`. Ein pausierter oder
 /// gescheiterter Download desselben Spiels wird fortgesetzt.
+///
+/// `auto` kennzeichnet ein automatisches Update (von der Oberfläche ausgelöst, nicht vom Nutzer): Es gilt nur
+/// für installierte Spiele mit eingeschalteten automatischen Updates und fasst einen vorhandenen Eintrag nie an.
 #[tauri::command]
-pub fn install_game(state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+pub fn install_game(
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    id: String,
+    auto: Option<bool>,
+) -> Result<(), String> {
+    let auto = auto.unwrap_or(false);
     let is_update = {
         let st = lock(state.inner());
         let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
@@ -628,9 +661,12 @@ pub fn install_game(state: State<'_, SharedState>, downloads: State<'_, Download
         if st.tracker.active().is_some_and(|a| a.game_id == id) {
             return Err("Das Spiel läuft gerade und kann deshalb nicht installiert/aktualisiert werden.".into());
         }
+        if auto && (game.install.is_none() || !game.auto_update) {
+            return Err("Automatische Updates sind für dieses Spiel ausgeschaltet oder es ist nicht installiert.".into());
+        }
         game.install.is_some()
     };
-    downloads.0.enqueue(&id, is_update)
+    if auto { downloads.0.enqueue_auto(&id) } else { downloads.0.enqueue(&id, is_update) }
 }
 
 /// Aktueller Stand der Download-Liste (danach per `downloads:changed`).

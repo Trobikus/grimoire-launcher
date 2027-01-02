@@ -175,6 +175,8 @@ pub fn run() {
             commands::get_catalog,
             commands::open_game_folder,
             commands::fetch_latest_release,
+            commands::fetch_release_notes,
+            commands::set_auto_update,
             commands::install_game,
             commands::get_downloads,
             commands::pause_download,

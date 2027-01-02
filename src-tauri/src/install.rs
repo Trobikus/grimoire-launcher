@@ -115,7 +115,8 @@ pub fn run_install(
         st.tracker.active().is_some_and(|a| a.game_id == game_id)
     };
     if running {
-        return Err("Das Spiel läuft gerade und kann deshalb nicht aktualisiert werden. Beende es und klicke dann auf „Erneut versuchen“ – der Download ist bereits fertig.".into());
+        // Ein automatisches Update wartet an dieser Stelle still, bis das Spiel beendet ist (siehe downloads.rs).
+        return Err(Stop::GameRunning("Das Spiel läuft gerade und kann deshalb nicht aktualisiert werden. Beende es und klicke dann auf „Erneut versuchen“ – der Download ist bereits fertig.".into()));
     }
 
     // Jetzt ist die entpackte Größe bekannt (bei ZIP genau): Passt die Installation auf das Ziellaufwerk?

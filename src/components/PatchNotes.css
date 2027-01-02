@@ -1,0 +1,365 @@
+/* Patchnotizen in der Spielansicht */
+.notes {
+  margin-bottom: var(--space-6);
+}
+
+.notes__entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notes__entry {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.notes__entry--open {
+  border-color: var(--border-strong);
+}
+
+.notes__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.notes__head:hover {
+  background: rgba(225, 199, 127, 0.06);
+}
+
+.notes__head:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.notes__chevron {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px 0 2px;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.notes__entry--open .notes__chevron {
+  transform: rotate(45deg);
+}
+
+.notes__tag {
+  flex-shrink: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+}
+
+.notes__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+  font-size: 14px;
+}
+
+.notes__badge {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.notes__badge--installed {
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: var(--success);
+}
+
+.notes__badge--new {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.notes__date {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 10px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.notes__entry--open .notes__head {
+  border-bottom: 1px solid var(--border);
+}
+
+.notes__body {
+  padding: 4px 18px 16px 36px;
+  color: var(--text-body);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 78ch;
+  overflow-wrap: anywhere;
+}
+
+.notes__body > :first-child {
+  margin-top: 14px;
+}
+
+.notes__body > :last-child {
+  margin-bottom: 0;
+}
+
+.notes__h {
+  margin: 18px 0 6px;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.notes__h--1 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  letter-spacing: 0.02em;
+}
+
+.notes__h--2 {
+  font-size: 15px;
+}
+
+.notes__h--3 {
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.notes__p,
+.notes__quote {
+  margin: 0 0 10px;
+  white-space: pre-line;
+}
+
+.notes__quote {
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--accent-deep);
+  color: var(--muted);
+}
+
+.notes__list {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+ul.notes__list {
+  list-style-type: disc;
+}
+
+ol.notes__list {
+  list-style-type: decimal;
+}
+
+.notes__li {
+  margin: 3px 0;
+  white-space: pre-line;
+}
+
+.notes__li::marker {
+  color: var(--accent-strong);
+}
+
+.notes__li--d1 {
+  margin-left: 18px;
+}
+
+.notes__li--d2 {
+  margin-left: 36px;
+}
+
+.notes__li--d3 {
+  margin-left: 54px;
+}
+
+ul.notes__list > .notes__li--d1,
+ul.notes__list > .notes__li--d2,
+ul.notes__list > .notes__li--d3 {
+  list-style-type: circle;
+}
+
+.notes__body code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.notes__code {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.notes__code code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.notes__rule {
+  margin: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.notes__none {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.notes__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.notes__empty-title {
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.notes__empty-text {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 70ch;
+}
+
+.notes__more {
+  margin-top: 10px;
+}
+
+/* Schalter „Automatische Updates“ im Feld „Verwalten“ */
+.manage__switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  color: var(--text-body);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.manage__switch:hover {
+  background: rgba(225, 199, 127, 0.08);
+  color: var(--text);
+}
+
+.manage__switch-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.manage__switch-label svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 36px;
+  height: 20px;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch__track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--border-strong);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  pointer-events: none;
+}
+
+.switch__track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.switch input:checked + .switch__track {
+  background: rgba(225, 199, 127, 0.28);
+  border-color: var(--accent);
+}
+
+.switch input:checked + .switch__track::after {
+  transform: translateX(16px);
+  background: var(--accent);
+}
+
+.switch input:focus-visible + .switch__track {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.switch input:disabled + .switch__track {
+  opacity: 0.5;
+}
+
+.manage__hint--auto {
+  margin-top: 0;
+}

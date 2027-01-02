@@ -5,7 +5,9 @@ import { api, errorMessage } from '../api';
 import type { StopView } from '../gameMenu';
 import { isActive, isPending, percentOf, stateLabel } from '../downloads';
 import { damageSummary, fileCount, verifyPercent, type VerifyView } from '../verify';
-import { FolderIcon, RemoveIcon, ShieldCheckIcon, StopIcon, TrashIcon } from './Icons';
+import { autoUpdateNote } from '../autoUpdate';
+import { FolderIcon, RemoveIcon, RetryIcon, ShieldCheckIcon, StopIcon, TrashIcon } from './Icons';
+import { PatchNotes } from './PatchNotes';
 import './Downloads.css';
 import { formatBytes, formatClock, formatEta, formatSpeed, formatDateTime, formatDaysAgo, formatPlaytimeLong, formatRelativeDay } from '../format';
 import { Cover } from './Cover';
@@ -41,6 +43,10 @@ interface GameDetailProps {
   /** Blendet das Prüfergebnis aus. */
   onDismissVerify: () => void;
   onRepair: () => void;
+  /** Neueste bekannte Version (null = noch nicht geprüft). */
+  latestTag: string | null;
+  /** Schaltet die automatischen Updates dieses Spiels ein oder aus; Fehler meldet der Aufrufer selbst. */
+  onSetAutoUpdate: (enabled: boolean) => Promise<void>;
 }
 
 /** So viele betroffene Dateien zeigt das Prüfergebnis namentlich. */
@@ -87,11 +93,15 @@ export function GameDetail({
   onCancelVerify,
   onDismissVerify,
   onRepair,
+  latestTag,
+  onSetAutoUpdate,
 }: GameDetailProps) {
   const isRunning = gameIsRunning(running, game.id);
   const now = useNow(isRunning);
   const [installSize, setInstallSize] = useState<number | null>(null);
   const [check, setCheck] = useState<CheckState>({ status: 'idle' });
+  /** Der Schalter „Automatische Updates“ wird gerade gespeichert. */
+  const [savingAuto, setSavingAuto] = useState(false);
   const elapsedSeconds = isRunning && running ? Math.max(0, Math.floor((now - Date.parse(running.start)) / 1000)) : 0;
   const recent = [...game.history].sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).slice(0, 8);
 
@@ -158,6 +168,16 @@ export function GameDetail({
     }
   };
 
+  const toggleAutoUpdate = async (enabled: boolean) => {
+    setSavingAuto(true);
+    try {
+      await onSetAutoUpdate(enabled);
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+  const autoNote = autoUpdateNote(game, latestTag, download, isRunning);
+
   const startInstall = () => {
     setCheck({ status: 'idle' });
     onInstall();
@@ -184,6 +204,27 @@ export function GameDetail({
             ) : null}
             {repo && installed && (
               <>
+                <label className="manage__switch">
+                  <span className="manage__switch-label">
+                    <RetryIcon /> Automatische Updates
+                  </span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={game.autoUpdate}
+                      disabled={savingAuto}
+                      aria-describedby="auto-update-hint"
+                      onChange={(e) => void toggleAutoUpdate(e.target.checked)}
+                    />
+                    <span className="switch__track" aria-hidden="true" />
+                  </span>
+                </label>
+                <p className="manage__hint manage__hint--auto" id="auto-update-hint">
+                  {game.autoUpdate
+                    ? (autoNote ?? 'Neue Versionen installiert der Launcher von selbst – nie, während das Spiel läuft.')
+                    : 'Aus: Neue Versionen installierst du selbst über „Auf Updates prüfen“.'}
+                </p>
                 <button type="button" className="manage__item" onClick={onVerify} disabled={verifyBlocked !== null} title={verifyBlocked ?? undefined}>
                   <ShieldCheckIcon /> Dateien prüfen
                 </button>
@@ -521,6 +562,8 @@ export function GameDetail({
               </div>
             )}
           </div>
+
+          {repo && <PatchNotes repo={repo} installedTag={installed?.tag ?? null} />}
 
           <h3 className="detail__section">Letzte Sitzungen</h3>
           {recent.length === 0 ? (

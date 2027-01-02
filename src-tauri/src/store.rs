@@ -198,6 +198,7 @@ impl Store {
             added_at: crate::timeutil::format_iso(now),
             stats: GameStats::default(),
             history: Vec::new(),
+            auto_update: crate::model::default_auto_update(),
             repo: repo.clone(),
             install: None,
         };
@@ -253,6 +254,24 @@ impl Store {
         }
         let updated = game.clone();
         self.save().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    /// Schaltet die automatischen Updates eines Spiels ein oder aus.
+    pub fn set_auto_update(&mut self, id: &str, enabled: bool) -> Result<Game, String> {
+        let Some(game) = self.game_mut(id) else {
+            return Err(format!("Unbekanntes Spiel: {id}"));
+        };
+        let previous = game.auto_update;
+        game.auto_update = enabled;
+        let updated = game.clone();
+        if let Err(err) = self.save() {
+            // Nicht gespeichert: auch im Arbeitsspeicher zurücknehmen, sonst zeigt der Schalter etwas, das nicht hält.
+            if let Some(game) = self.game_mut(id) {
+                game.auto_update = previous;
+            }
+            return Err(crate::install::io_message("Die Einstellung konnte nicht gespeichert werden", &err));
+        }
         Ok(updated)
     }
 
@@ -581,6 +600,20 @@ mod tests {
 
     fn cleanup(dir: &Path) {
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn auto_update_switch_is_saved_per_game() {
+        let (mut store, dir) = temp_store("auto-update");
+        let a = store.add_game(input("A", "/a/run"), 1).unwrap();
+        let b = store.add_game(input("B", "/b/run"), 2).unwrap();
+        assert!(a.auto_update && b.auto_update, "neue Spiele aktualisieren sich von selbst");
+        assert!(!store.set_auto_update(&a.id, false).unwrap().auto_update);
+        assert!(store.set_auto_update("gibt-es-nicht", false).is_err());
+        let reopened = Store::open(&dir).unwrap();
+        assert!(!reopened.game(&a.id).unwrap().auto_update, "aus bleibt aus");
+        assert!(reopened.game(&b.id).unwrap().auto_update, "das andere Spiel ist nicht betroffen");
+        cleanup(&dir);
     }
 
     #[test]

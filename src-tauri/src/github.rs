@@ -322,9 +322,168 @@ fn fetch_raw_assets(owner: &str, name: &str) -> Result<(ReleaseInfo, Vec<AssetIn
     release.into_parts()
 }
 
+// ------------------------------------------------------- Patchnotizen
+
+/// So viele Versionen zeigt die Spielansicht höchstens.
+const NOTES_PER_REPO: usize = 10;
+/// Längster Text einer Version; was darüber hinausgeht, wird abgeschnitten (mit Hinweis in der Oberfläche).
+const MAX_NOTE_CHARS: usize = 20_000;
+/// Obergrenze für die Antwort der Release-Liste.
+const MAX_NOTES_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Patchnotizen einer Version: der Beschreibungstext ihres GitHub-Releases (Markdown, unverändert).
+/// Die Oberfläche stellt ihn als reinen Text mit einfacher Formatierung dar, nie als HTML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNote {
+    pub tag: String,
+    pub name: Option<String>,
+    pub published_at: Option<String>,
+    /// Leer, wenn das Release keinen Text hat.
+    pub body: String,
+    /// Der Text war länger als erlaubt und wurde gekürzt.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhReleaseNote {
+    tag_name: Option<String>,
+    name: Option<String>,
+    published_at: Option<String>,
+    body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// Liest die Antwort von `GET /repos/{owner}/{name}/releases` (neueste zuerst, wie GitHub sie liefert).
+/// Entwürfe und Vorabversionen fehlen: Der Launcher installiert sie nie (`releases/latest` kennt sie nicht).
+pub fn parse_release_notes(json: &[u8]) -> Result<Vec<ReleaseNote>, String> {
+    let releases: Vec<GhReleaseNote> =
+        serde_json::from_slice(json).map_err(|e| format!("GitHub-Antwort konnte nicht gelesen werden: {e}"))?;
+    Ok(releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let tag = r.tag_name.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+            let text = r.body.unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
+            let text = text.trim();
+            let truncated = text.chars().count() > MAX_NOTE_CHARS;
+            let body: String = if truncated { text.chars().take(MAX_NOTE_CHARS).collect() } else { text.to_string() };
+            Some(ReleaseNote {
+                tag,
+                name: r.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+                published_at: r.published_at,
+                body,
+                truncated,
+            })
+        })
+        .take(NOTES_PER_REPO)
+        .collect())
+}
+
+/// Repo (`owner/name`, klein) -> Patchnotizen und Zeitpunkt des Abrufs.
+type NotesCache = Mutex<HashMap<String, (Vec<ReleaseNote>, Instant)>>;
+
+fn notes_cache() -> &'static NotesCache {
+    static CACHE: OnceLock<NotesCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Die neuesten Versionen eines Repos mit ihren Patchnotizen (neueste zuerst). Ein Repo, das es öffentlich
+/// nicht gibt oder das keine Releases hat, liefert eine leere Liste: Dann gibt es schlicht keine Patchnotizen.
+/// Blockiert (Netzwerk); `use_cache` erlaubt den 10-Minuten-Cache.
+pub fn fetch_release_notes(owner: &str, name: &str, use_cache: bool) -> Result<Vec<ReleaseNote>, String> {
+    use std::io::Read;
+    let (owner, name) = (owner.trim(), name.trim());
+    if !crate::model::valid_repo_ident(owner) || !crate::model::valid_repo_ident(name) {
+        return Err(format!("Ungültiger Repository-Bezeichner: \"{owner}/{name}\""));
+    }
+    let key = format!("{}/{}", owner.to_lowercase(), name.to_lowercase());
+    if use_cache
+        && let Ok(map) = notes_cache().lock()
+        && let Some((notes, at)) = map.get(&key)
+        && at.elapsed() < CACHE_TTL
+    {
+        return Ok(notes.clone());
+    }
+    // Etwas mehr holen, als gezeigt wird: Vorabversionen fallen noch heraus.
+    let url = format!("{API_BASE}/{owner}/{name}/releases?per_page={}", NOTES_PER_REPO * 2);
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("HTTP-Client konnte nicht gestartet werden: {e}"))?;
+    let response = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|e| format!("GitHub ist nicht erreichbar: {e}"))?;
+    let notes = match response.status() {
+        reqwest::StatusCode::OK => {
+            let mut bytes = Vec::new();
+            response
+                .take(MAX_NOTES_RESPONSE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("GitHub-Antwort konnte nicht gelesen werden: {e}"))?;
+            if bytes.len() as u64 > MAX_NOTES_RESPONSE_BYTES {
+                return Err("GitHub-Antwort ist unerwartet groß.".into());
+            }
+            parse_release_notes(&bytes)?
+        }
+        reqwest::StatusCode::NOT_FOUND => Vec::new(),
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            return Err("GitHub nimmt gerade keine weiteren Anfragen an (Limit erreicht). Bitte in ein paar Minuten erneut versuchen.".into());
+        }
+        status => return Err(format!("GitHub antwortete mit {status}.")),
+    };
+    if let Ok(mut map) = notes_cache().lock() {
+        map.insert(key, (notes.clone(), Instant::now()));
+    }
+    Ok(notes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notes_keep_order_and_skip_drafts_and_prereleases() {
+        let json = serde_json::json!([
+            { "tag_name": "v1.3.0-rc.1", "prerelease": true, "body": "Vorabversion" },
+            { "tag_name": "v1.2.0", "name": " Herbst-Update ", "published_at": "2026-11-02T10:00:00Z", "body": "## Neu\r\n- Schmiede\r\n" },
+            { "tag_name": "v1.2.0-entwurf", "draft": true, "body": "Entwurf" },
+            { "tag_name": "v1.1.0", "name": "", "body": null },
+            { "tag_name": "  ", "body": "ohne Tag" },
+            { "name": "ganz ohne Tag" }
+        ]);
+        let notes = parse_release_notes(json.to_string().as_bytes()).unwrap();
+        assert_eq!(notes.iter().map(|n| n.tag.as_str()).collect::<Vec<_>>(), ["v1.2.0", "v1.1.0"]);
+        assert_eq!(notes[0].name.as_deref(), Some("Herbst-Update"));
+        assert_eq!(notes[0].body, "## Neu\n- Schmiede", "Zeilenenden vereinheitlicht, Rand entfernt");
+        assert_eq!(notes[0].published_at.as_deref(), Some("2026-11-02T10:00:00Z"));
+        assert_eq!((notes[1].name.as_deref(), notes[1].body.as_str()), (None, ""), "ein Release ohne Text bleibt in der Liste");
+        assert!(!notes[0].truncated);
+    }
+
+    #[test]
+    fn release_notes_are_limited_in_count_and_length() {
+        let many: Vec<_> = (0..30).map(|i| serde_json::json!({ "tag_name": format!("v1.{i}.0"), "body": "ä".repeat(MAX_NOTE_CHARS + 5) })).collect();
+        let notes = parse_release_notes(serde_json::Value::Array(many).to_string().as_bytes()).unwrap();
+        assert_eq!(notes.len(), NOTES_PER_REPO);
+        assert_eq!(notes[0].tag, "v1.0.0", "die neuesten (ersten) bleiben");
+        assert_eq!(notes[0].body.chars().count(), MAX_NOTE_CHARS, "gekürzt wird an einer Zeichengrenze");
+        assert!(notes[0].truncated);
+    }
+
+    #[test]
+    fn release_notes_reject_unexpected_answers() {
+        assert_eq!(parse_release_notes(b"[]").unwrap(), Vec::new());
+        assert!(parse_release_notes(br#"{"message":"Not Found"}"#).is_err());
+        assert!(parse_release_notes(b"kaputt").is_err());
+        assert!(fetch_release_notes("..", "x", false).is_err(), "kein Abruf mit Bezeichnern, die den API-Pfad verlassen");
+    }
 
     fn asset(name: &str) -> AssetInfo {
         AssetInfo { name: name.into(), size: 1024, url: format!("https://example.com/{name}"), sha256: None }

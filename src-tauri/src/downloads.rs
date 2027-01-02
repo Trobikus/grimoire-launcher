@@ -9,6 +9,12 @@
 //! mitgeteilt, das dieser zwischen zwei Datenblöcken prüft. Angefangene Downloads (`.part`) bleiben bei
 //! Pause erhalten und werden per HTTP-Range fortgesetzt. Die Liste übersteht einen Neustart des Launchers
 //! (`downloads.json`); wiederhergestellte Einträge sind pausiert und laden erst auf Knopfdruck weiter.
+//!
+//! Automatische Updates (`is_auto`) nutzen dieselbe Warteschlange. Sie unterscheiden sich nur an zwei Stellen:
+//! Läuft das Spiel, wenn die neue Version eingespielt werden soll, scheitert der Eintrag nicht, sondern wartet
+//! (`waits_for_game`); und pausiert der Nutzer ihn selbst, gilt er fortan als von Hand gesteuert. Ein pausierter
+//! Eintrag mit `is_auto` ist damit immer einer, den die Oberfläche von selbst fortsetzen darf (nach einem
+//! Neustart des Launchers oder sobald das Spiel beendet ist).
 
 use std::{
     collections::VecDeque,
@@ -61,6 +67,9 @@ pub enum Stop {
     Cancelled,
     Requeued,
     Failed(String),
+    /// Das Spiel läuft gerade; der fertige Download kann erst eingespielt werden, wenn es beendet ist.
+    /// Ein automatisches Update wartet dann, ein von Hand gestartetes scheitert mit dieser Meldung.
+    GameRunning(String),
 }
 
 impl From<String> for Stop {
@@ -179,6 +188,10 @@ pub struct DownloadItem {
     pub is_update: bool,
     /// Reparatur: Die installierte Fassung wird neu geladen und ersetzt (nach „Dateien prüfen“).
     pub is_repair: bool,
+    /// Automatisches Update: vom Launcher gestartet, nicht vom Nutzer. Endet, sobald der Nutzer selbst pausiert.
+    pub is_auto: bool,
+    /// Das automatische Update ist geladen und wartet nur noch darauf, dass das Spiel beendet wird.
+    pub waits_for_game: bool,
 }
 
 /// Ergebnis einer Installation (Erfolg oder Fehler mit Meldung), als `install:finished`-Event.
@@ -199,6 +212,8 @@ struct Persisted {
     is_update: bool,
     #[serde(default)]
     is_repair: bool,
+    #[serde(default)]
+    is_auto: bool,
     #[serde(default)]
     tag: Option<String>,
     #[serde(default)]
@@ -227,6 +242,8 @@ impl Entry {
                 error: None,
                 is_update,
                 is_repair: false,
+                is_auto: false,
+                waits_for_game: false,
             },
             signal: Arc::new(AtomicU8::new(Signal::Run as u8)),
             samples: VecDeque::new(),
@@ -318,6 +335,8 @@ impl DownloadManager {
             // Nach einem Neustart lädt nichts von selbst weiter: Der Nutzer setzt bewusst fort.
             let mut entry = Entry::new(p.game_id.clone(), DownloadState::Paused, p.is_update);
             entry.item.is_repair = p.is_repair;
+            // Ein unterbrochenes automatisches Update bleibt eines: Die Oberfläche setzt es von selbst fort.
+            entry.item.is_auto = p.is_auto;
             entry.item.tag = p.tag;
             match progress(&downloads_root.join(&p.game_id)) {
                 Some((downloaded, total)) => {
@@ -385,6 +404,7 @@ impl DownloadManager {
                 game_id: e.item.game_id.clone(),
                 is_update: e.item.is_update,
                 is_repair: e.item.is_repair,
+                is_auto: e.item.is_auto,
                 tag: e.item.tag.clone(),
                 downloaded: e.item.downloaded,
                 total: e.item.total,
@@ -408,19 +428,26 @@ impl DownloadManager {
 
     /// Stellt ein Spiel in die Warteschlange. Ein pausierter oder gescheiterter Eintrag wird fortgesetzt.
     pub fn enqueue(self: &Arc<Self>, game_id: &str, is_update: bool) -> Result<(), String> {
-        self.enqueue_as(game_id, is_update, false)
+        self.enqueue_as(game_id, is_update, false, false)
+    }
+
+    /// Stellt ein automatisches Update in die Warteschlange. Anders als [`Self::enqueue`] rührt es einen
+    /// vorhandenen Eintrag nie an: Was der Nutzer pausiert hat oder was gescheitert ist, bleibt, wie es ist.
+    pub fn enqueue_auto(self: &Arc<Self>, game_id: &str) -> Result<(), String> {
+        self.enqueue_as(game_id, true, false, true)
     }
 
     /// Stellt die Reparatur eines installierten Spiels in die Warteschlange (lädt das Paket neu und ersetzt die
     /// Installation). Ein pausierter oder gescheiterter Eintrag wird fortgesetzt und gilt fortan als Reparatur.
     pub fn enqueue_repair(self: &Arc<Self>, game_id: &str) -> Result<(), String> {
-        self.enqueue_as(game_id, true, true)
+        self.enqueue_as(game_id, true, true, false)
     }
 
-    fn enqueue_as(self: &Arc<Self>, game_id: &str, is_update: bool, is_repair: bool) -> Result<(), String> {
+    fn enqueue_as(self: &Arc<Self>, game_id: &str, is_update: bool, is_repair: bool, is_auto: bool) -> Result<(), String> {
         let mut guard = self.lock();
         let running = guard.is_running(game_id);
         match guard.entry(game_id) {
+            Some(_) if is_auto => return Err("Für dieses Spiel steht bereits ein Download in der Liste.".into()),
             Some(entry) => match entry.item.state {
                 DownloadState::Paused | DownloadState::Failed => {
                     entry.item.is_repair |= is_repair;
@@ -433,6 +460,7 @@ impl DownloadManager {
             None => {
                 let mut entry = Entry::new(game_id.to_string(), DownloadState::Queued, is_update);
                 entry.item.is_repair = is_repair;
+                entry.item.is_auto = is_auto;
                 guard.entries.push(entry);
             }
         }
@@ -460,6 +488,8 @@ impl DownloadManager {
                 _ => return Ok(()),
             },
         }
+        // Der Nutzer hat selbst pausiert: Ab jetzt entscheidet er, wann es weitergeht – auch nach einem Neustart.
+        entry.item.is_auto = false;
         self.publish(guard);
         Ok(())
     }
@@ -477,6 +507,7 @@ impl DownloadManager {
                 }
                 entry.item.state = DownloadState::Queued;
                 entry.item.error = None;
+                entry.item.waits_for_game = false;
             }
             _ => return Ok(()),
         }
@@ -520,6 +551,7 @@ impl DownloadManager {
         if matches!(entry.item.state, DownloadState::Paused | DownloadState::Failed) {
             entry.item.state = DownloadState::Queued;
             entry.item.error = None;
+            entry.item.waits_for_game = false;
         }
         guard.entries.insert(0, entry);
         // Der laufende Download macht Platz, solange er noch lädt (eine begonnene Installation läuft zu Ende).
@@ -534,6 +566,19 @@ impl DownloadManager {
         self.publish(guard);
         self.kick();
         Ok(())
+    }
+
+    /// Die automatischen Updates dieses Spiels wurden ausgeschaltet: Ein vorhandener Eintrag läuft weiter bzw.
+    /// bleibt liegen, gilt aber fortan als von Hand gesteuert (nichts setzt ihn mehr von selbst fort).
+    pub fn release_auto(self: &Arc<Self>, game_id: &str) {
+        let mut guard = self.lock();
+        let Some(entry) = guard.entry(game_id) else { return };
+        if !entry.item.is_auto && !entry.item.waits_for_game {
+            return;
+        }
+        entry.item.is_auto = false;
+        entry.item.waits_for_game = false;
+        self.publish(guard);
     }
 
     /// Entfernt einen Eintrag, der gerade nicht bearbeitet wird (z. B. wenn das Spiel aus der Bibliothek fliegt).
@@ -587,6 +632,7 @@ impl DownloadManager {
                 entry.set_intent(Signal::Run);
                 entry.item.state = DownloadState::Preparing;
                 entry.item.error = None;
+                entry.item.waits_for_game = false;
                 entry.idle();
                 let picked = (entry.item.game_id.clone(), Arc::clone(&entry.signal));
                 guard.running = Some((picked.0.clone(), Phase::Preparing));
@@ -612,7 +658,16 @@ impl DownloadManager {
                     guard.entries.retain(|e| e.item.game_id != game_id);
                     discard = true;
                 }
-                Err(Stop::Failed(message)) => {
+                // Automatisches Update bei laufendem Spiel: kein Fehler, es wartet. Der fertige Download bleibt
+                // liegen; die Oberfläche setzt den Eintrag fort, sobald das Spiel beendet ist.
+                Err(Stop::GameRunning(_)) if intent == Signal::Run && guard.entry(&game_id).is_some_and(|e| e.item.is_auto) => {
+                    if let Some(entry) = guard.entry(&game_id) {
+                        entry.item.state = DownloadState::Paused;
+                        entry.item.waits_for_game = true;
+                        entry.idle();
+                    }
+                }
+                Err(Stop::Failed(message) | Stop::GameRunning(message)) => {
                     eprintln!("[install] {game_id}: {message}");
                     if let Some(entry) = guard.entry(&game_id) {
                         entry.item.state = DownloadState::Failed;
@@ -1084,6 +1139,107 @@ mod tests {
         assert_eq!((items[0].downloaded, items[0].total, items[0].is_update), (55, Some(100), true), "Stand von der Platte");
         assert_eq!(items[0].tag.as_deref(), Some("v1.0.0"));
         assert_eq!(items[1].downloaded, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn item(rig: &Rig, id: &str) -> DownloadItem {
+        rig.manager.snapshot().into_iter().find(|i| i.game_id == id).expect("Eintrag ist in der Liste")
+    }
+
+    #[test]
+    fn an_automatic_update_waits_while_the_game_is_running() {
+        let rig = rig("auto-wait");
+        rig.manager.enqueue_auto("a").unwrap();
+        assert_eq!(rig.next_started(), "a");
+        assert!(item(&rig, "a").is_auto && item(&rig, "a").is_update);
+        // Der Download ist fertig, aber das Spiel läuft: kein Fehler, der Eintrag wartet.
+        rig.steps.send(Step::Finish(Err(Stop::GameRunning("Das Spiel läuft gerade".into())))).unwrap();
+        rig.wait_state("a", Some(DownloadState::Paused));
+        rig.wait_idle();
+        let waiting = item(&rig, "a");
+        assert!(waiting.waits_for_game && waiting.is_auto && waiting.error.is_none(), "{waiting:?}");
+        assert!(rig.finished.recv_timeout(Duration::from_millis(150)).is_err(), "Warten ist kein gescheitertes Update");
+        // Das Spiel ist beendet: Fortsetzen spielt die Version ein.
+        rig.manager.resume("a").unwrap();
+        assert_eq!(rig.next_started(), "a");
+        assert!(!item(&rig, "a").waits_for_game);
+        rig.finish_ok();
+        assert_eq!(rig.finished.recv_timeout(WAIT).unwrap().error, None);
+        rig.wait_state("a", None);
+    }
+
+    #[test]
+    fn a_manual_update_fails_visibly_while_the_game_is_running() {
+        let rig = rig("manual-running");
+        rig.manager.enqueue("a", true).unwrap();
+        assert_eq!(rig.next_started(), "a");
+        rig.steps.send(Step::Finish(Err(Stop::GameRunning("Das Spiel läuft gerade".into())))).unwrap();
+        rig.wait_state("a", Some(DownloadState::Failed));
+        let failed = item(&rig, "a");
+        assert_eq!(failed.error.as_deref(), Some("Das Spiel läuft gerade"));
+        assert!(!failed.waits_for_game);
+        assert_eq!(rig.finished.recv_timeout(WAIT).unwrap().error.as_deref(), Some("Das Spiel läuft gerade"));
+    }
+
+    #[test]
+    fn an_automatic_update_that_fails_is_reported_like_any_other() {
+        let rig = rig("auto-fail");
+        rig.manager.enqueue_auto("a").unwrap();
+        assert_eq!(rig.next_started(), "a");
+        rig.steps.send(Step::Finish(Err(Stop::Failed("Signatur ungültig".into())))).unwrap();
+        rig.wait_state("a", Some(DownloadState::Failed));
+        assert_eq!(rig.finished.recv_timeout(WAIT).unwrap().error.as_deref(), Some("Signatur ungültig"));
+        assert!(item(&rig, "a").is_auto, "die Liste zeigt weiter, dass es ein automatisches Update war");
+    }
+
+    #[test]
+    fn an_automatic_update_never_touches_an_existing_entry() {
+        let rig = rig("auto-existing");
+        rig.manager.enqueue("a", true).unwrap();
+        rig.manager.enqueue("b", true).unwrap();
+        assert_eq!(rig.next_started(), "a");
+        rig.manager.pause("b").unwrap();
+        // Vom Nutzer pausiert bzw. gerade unterwegs: Das automatische Update mischt sich nicht ein.
+        assert!(rig.manager.enqueue_auto("a").is_err());
+        assert!(rig.manager.enqueue_auto("b").is_err());
+        assert_eq!(rig.state("b"), Some(DownloadState::Paused));
+        assert!(!item(&rig, "a").is_auto && !item(&rig, "b").is_auto);
+    }
+
+    #[test]
+    fn switching_automatic_updates_off_stops_a_waiting_update_from_resuming() {
+        let rig = rig("auto-release");
+        rig.manager.enqueue_auto("a").unwrap();
+        assert_eq!(rig.next_started(), "a");
+        rig.steps.send(Step::Finish(Err(Stop::GameRunning("Das Spiel läuft gerade".into())))).unwrap();
+        rig.wait_state("a", Some(DownloadState::Paused));
+        rig.manager.release_auto("a");
+        let released = item(&rig, "a");
+        assert!(!released.is_auto && !released.waits_for_game, "{released:?}");
+        assert_eq!(released.state, DownloadState::Paused, "der fertige Download bleibt liegen");
+        rig.manager.release_auto("nie-da-gewesen");
+    }
+
+    #[test]
+    fn pausing_an_automatic_update_hands_control_to_the_user() {
+        let dir = temp_dir("auto-pause");
+        {
+            let rig = rig_in(dir.clone());
+            rig.manager.enqueue_auto("a").unwrap();
+            rig.manager.enqueue_auto("b").unwrap();
+            assert_eq!(rig.next_started(), "a");
+            rig.manager.pause("a").unwrap();
+            assert!(!item(&rig, "a").is_auto, "selbst pausiert: nicht mehr automatisch");
+            assert_eq!(rig.next_started(), "b");
+            assert!(item(&rig, "b").is_auto);
+            // Der Launcher wird beendet, während „b“ lädt.
+            std::mem::forget(rig);
+        }
+        let reopened = DownloadManager::open(&dir, |_| true, |_| None);
+        let items = reopened.snapshot();
+        assert!(items.iter().all(|i| i.state == DownloadState::Paused && !i.waits_for_game), "{items:?}");
+        let auto: Vec<&str> = items.iter().filter(|i| i.is_auto).map(|i| i.game_id.as_str()).collect();
+        assert_eq!(auto, ["b"], "nur das unterbrochene automatische Update darf von selbst weiterlaufen");
         let _ = fs::remove_dir_all(&dir);
     }
 
