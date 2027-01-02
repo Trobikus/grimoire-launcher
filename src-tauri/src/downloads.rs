@@ -1023,8 +1023,11 @@ mod tests {
         let rig = rig("speed");
         rig.manager.enqueue("a", false).unwrap();
         assert_eq!(rig.next_started(), "a");
-        rig.steps.send(Step::Progress(0, 10_000_000)).unwrap();
-        rig.wait_downloaded("a", 0);
+        // Der erste Stand ist nicht 0: So ist sicher, dass der Arbeits-Thread den ersten Messpunkt wirklich
+        // gesetzt hat, bevor die Wartezeit beginnt (0 stünde schon vorher in der Liste, und auf einem
+        // langsamen Rechner läge dann zu wenig Zeit zwischen den beiden Messpunkten).
+        rig.steps.send(Step::Progress(1_000, 10_000_000)).unwrap();
+        rig.wait_downloaded("a", 1_000);
         std::thread::sleep(Duration::from_millis(600));
         rig.steps.send(Step::Progress(1_000_000, 10_000_000)).unwrap();
         rig.wait_downloaded("a", 1_000_000);
