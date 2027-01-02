@@ -46,6 +46,13 @@ export function formatDateTime(iso: string | null | undefined): string {
   return date.toLocaleString('de-DE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+/** „28. Nov. 2026“ (leer ohne gültiges Datum). */
+export function formatDate(iso: string | null | undefined): string {
+  const date = toDate(iso);
+  if (!date) return '';
+  return date.toLocaleDateString('de-DE', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 /** „Heute, 14:32“, „Gestern, 20:05“, sonst volles Datum; „Noch nie gespielt“ ohne Datum. */
 export function formatRelativeDay(iso: string | null | undefined, now: Date = new Date()): string {
   const date = toDate(iso);

@@ -272,6 +272,8 @@ pub struct ServerRelease {
     /// Darf dieses Konto das Spiel laden (kostenlos oder gekauft)?
     pub owned: bool,
     pub file: ServerFile,
+    /// Patchnotizen dieser Version (Markdown), falls die Website sie mitliefert. Nie leer.
+    pub notes: Option<String>,
 }
 
 /// Freigegebener Download: kurzlebiger Link plus das signierte Paketmanifest, das der Launcher selbst prüft.
@@ -333,6 +335,9 @@ struct GameReleaseBody {
     file: ServerFileBody,
     #[serde(default)]
     manifest: Option<String>,
+    /// Patchnotizen der Version (optional; ältere Fassungen des Servers kennen das Feld nicht).
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 /// Pfad der Datei-Auslieferung. Der Launcher folgt nur Links genau dieser Form auf dem eigenen Kontoserver.
@@ -495,7 +500,8 @@ impl AuthClient {
             .send()
             .map_err(|e| GameSourceError::Unavailable(e.to_string()))?;
         let body = Self::game_response(sent)?;
-        Ok(ServerRelease { file: body.file()?, version: body.version, published_at: body.published_at, owned: body.owned })
+        let notes = body.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        Ok(ServerRelease { file: body.file()?, version: body.version, published_at: body.published_at, owned: body.owned, notes })
     }
 
     /// Download freigeben lassen (`POST /api/account/games/download`): Link (5 Minuten gültig) und signiertes Paketmanifest.
@@ -1065,12 +1071,24 @@ mod tests {
     const DOWNLOAD: &str = r#"{"productId":"grimoire.thalmyra","version":"v0.4.8","expiresAt":"2026-12-30T12:05:00.000Z","file":{"id":"windows","name":"thalmyra-windows-x64.zip","size":74497525,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","url":"/api/account/downloads/file?t=abc-DEF_123.sig"},"manifest":"{\"payload\":\"{}\"}"}"#;
 
     #[test]
+    fn game_release_passes_on_the_patch_notes_of_the_website() {
+        // Die Attrappe verlangt Texte, die den Test überdauern.
+        let with_notes: &'static str = RELEASE.replacen('{', r#"{"notes":"  ## Neu\n- Schmiede\n","#, 1).leak();
+        let blank: &'static str = RELEASE.replacen('{', r#"{"notes":"   ","#, 1).leak();
+        let server = mock(vec![(200, with_notes), (200, blank)]);
+        let (svc, _) = service(&server.base, Some(stored(3_600_000, 0)));
+        assert_eq!(svc.game_release("grimoire.thalmyra", "windows", NOW).unwrap().notes.as_deref(), Some("## Neu\n- Schmiede"));
+        assert_eq!(svc.game_release("grimoire.thalmyra", "windows", NOW).unwrap().notes, None, "leerer Text zählt als keiner");
+    }
+
+    #[test]
     fn game_release_and_download_use_the_access_token_and_keep_the_link_on_the_account_server() {
         let server = mock(vec![(200, RELEASE), (200, DOWNLOAD)]);
         let (svc, _) = service(&server.base, Some(stored(3_600_000, 0)));
         let release = svc.game_release("grimoire.thalmyra", "windows", NOW).unwrap();
         assert_eq!((release.version.as_str(), release.owned, release.file.size), ("v0.4.8", true, 74_497_525));
         assert_eq!(release.file.name, "thalmyra-windows-x64.zip");
+        assert_eq!(release.notes, None, "ein Server ohne Patchnotizen bleibt gültig");
         let download = svc.game_download("grimoire.thalmyra", "windows", NOW).unwrap();
         assert_eq!(download.url, format!("{}/api/account/downloads/file?t=abc-DEF_123.sig", server.base));
         assert_eq!(download.manifest, r#"{"payload":"{}"}"#);

@@ -10,6 +10,7 @@ import type {
   InstallFinished,
   InstallSpace,
   ReleaseInfo,
+  ReleaseNote,
   RunningSession,
   Settings,
   Uninstalled,
@@ -91,6 +92,15 @@ export const api = {
    * fortgesetzt). Fortschritt per `onDownloadsChanged`, Ergebnis per `onInstallFinished`.
    */
   installGame: (id: string) => invoke<void>('install_game', { id }),
+  /**
+   * Automatisches Update: wie `installGame`, aber nur für installierte Spiele mit eingeschalteten automatischen
+   * Updates, und ein vorhandener Eintrag der Download-Liste wird nie angefasst (dann schlägt der Aufruf fehl).
+   */
+  startAutoUpdate: (id: string) => invoke<void>('install_game', { id, auto: true }),
+  /** Schaltet die automatischen Updates eines Spiels ein oder aus. */
+  setAutoUpdate: (id: string, enabled: boolean) => invoke<Game>('set_auto_update', { id, enabled }),
+  /** Die neuesten Versionen mit ihren Patchnotizen, neueste zuerst (leer, wenn es keine gibt). */
+  fetchReleaseNotes: (owner: string, name: string) => invoke<ReleaseNote[]>('fetch_release_notes', { owner, name }),
 
   // ------------------------------------------------------------------ Downloads
 

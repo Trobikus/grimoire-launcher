@@ -613,11 +613,60 @@ pub async fn fetch_latest_release(
     .await?
 }
 
+/// Neueste Versionen eines Spiels mit ihren Patchnotizen (mit 10-Minuten-Cache), neueste zuerst.
+///
+/// Spiele des Kontosystems kommen von der Website: Oben steht die Version, die die Website gerade ausliefert, mit
+/// den Notizen von dort (dieselbe Quelle wie die Update-Prüfung). Die GitHub-Releases ergänzen den Text, falls die
+/// Website keinen mitliefert, und den Verlauf älterer Versionen; was neuer ist als die Website, fehlt. Alle anderen
+/// Spiele: Text der GitHub-Releases. Ohne Website-Release und ohne öffentliche Releases ist die Liste leer.
+#[tauri::command]
+pub async fn fetch_release_notes(auth: State<'_, AuthState>, owner: String, name: String) -> Result<Vec<github::ReleaseNote>, String> {
+    let service = auth.0.clone();
+    off_main_thread(move || {
+        let (owner, name) = (owner.trim(), name.trim());
+        // Website nicht erreichbar, abgemeldet oder (noch) kein Release dort: Dann zählt GitHub allein.
+        let current = game_session::product_for_repo(owner, name)
+            .and_then(|product| crate::server_source::latest_note(&service, product, timeutil::now_ms()).ok());
+        match github::fetch_release_notes(owner, name, true) {
+            Ok(notes) => Ok(github::merge_release_notes(current, notes)),
+            // GitHub gestört: Die Version der Website wird trotzdem gezeigt.
+            Err(err) => current.map(|note| vec![note]).ok_or(err),
+        }
+    })
+    .await?
+}
+
+/// Schaltet die automatischen Updates eines Spiels ein oder aus (Standard: ein).
+#[tauri::command]
+pub fn set_auto_update(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    id: String,
+    enabled: bool,
+) -> Result<Game, String> {
+    let game = lock(state.inner()).store.set_auto_update(&id, enabled)?;
+    if !enabled {
+        downloads.0.release_auto(&id);
+    }
+    let _ = app.emit(EVENT_LIBRARY_CHANGED, ());
+    Ok(game)
+}
+
 /// Stellt Download + Installation des neuesten Releases in die Warteschlange. Kehrt sofort zurück;
 /// Fortschritt kommt als `downloads:changed`, das Ergebnis als `install:finished`. Ein pausierter oder
 /// gescheiterter Download desselben Spiels wird fortgesetzt.
+///
+/// `auto` kennzeichnet ein automatisches Update (von der Oberfläche ausgelöst, nicht vom Nutzer): Es gilt nur
+/// für installierte Spiele mit eingeschalteten automatischen Updates und fasst einen vorhandenen Eintrag nie an.
 #[tauri::command]
-pub fn install_game(state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+pub fn install_game(
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    id: String,
+    auto: Option<bool>,
+) -> Result<(), String> {
+    let auto = auto.unwrap_or(false);
     let is_update = {
         let st = lock(state.inner());
         let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
@@ -628,9 +677,12 @@ pub fn install_game(state: State<'_, SharedState>, downloads: State<'_, Download
         if st.tracker.active().is_some_and(|a| a.game_id == id) {
             return Err("Das Spiel läuft gerade und kann deshalb nicht installiert/aktualisiert werden.".into());
         }
+        if auto && (game.install.is_none() || !game.auto_update) {
+            return Err("Automatische Updates sind für dieses Spiel ausgeschaltet oder es ist nicht installiert.".into());
+        }
         game.install.is_some()
     };
-    downloads.0.enqueue(&id, is_update)
+    if auto { downloads.0.enqueue_auto(&id) } else { downloads.0.enqueue(&id, is_update) }
 }
 
 /// Aktueller Stand der Download-Liste (danach per `downloads:changed`).

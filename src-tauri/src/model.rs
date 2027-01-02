@@ -47,6 +47,15 @@ pub struct Game {
     /// Letzte über den Launcher installierte Release-Version.
     #[serde(default)]
     pub install: Option<InstallInfo>,
+    /// Automatische Updates: Eine neue Version wird von selbst über die Download-Warteschlange eingespielt
+    /// (nie, während das Spiel läuft). Fehlt in älteren Bibliotheken und gilt dann als eingeschaltet.
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
+}
+
+/// Standard für [`Game::auto_update`]: eingeschaltet (siehe docs/GAME_DOWNLOADS.md, „Automatische Updates“).
+pub fn default_auto_update() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +195,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_update_defaults_to_on_for_older_libraries() {
+        let old = r#"{"id":"g1","title":"Spiel","description":"","exePath":"","args":"","workingDir":"","coverPath":null,
+            "addedAt":"2026-12-01T10:00:00Z","stats":{"totalSeconds":0,"sessions":0,"firstPlayedAt":null,"lastPlayedAt":null},"history":[]}"#;
+        let game: Game = serde_json::from_str(old).unwrap();
+        assert!(game.auto_update, "ohne Angabe sind automatische Updates an");
+        let mut off = game.clone();
+        off.auto_update = false;
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains(r#""autoUpdate":false"#), "{json}");
+        assert!(!serde_json::from_str::<Game>(&json).unwrap().auto_update, "die Wahl des Nutzers bleibt erhalten");
+    }
 
     #[test]
     fn repo_identifiers_cannot_leave_the_api_path() {

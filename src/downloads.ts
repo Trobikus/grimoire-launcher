@@ -33,7 +33,7 @@ export function stateLabel(item: DownloadItem): string {
     case 'downloading':
       return 'Wird heruntergeladen';
     case 'paused':
-      return 'Pausiert';
+      return item.waitsForGame ? 'Wartet auf Spielende' : 'Pausiert';
     case 'verifying':
       return 'Wird geprüft…';
     case 'installing':

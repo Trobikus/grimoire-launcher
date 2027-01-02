@@ -40,6 +40,8 @@ export interface Game {
   history: SessionRecord[];
   repo: RepoLink | null;
   install: InstallInfo | null;
+  /** Automatische Updates: Neue Versionen werden von selbst eingespielt (nie, während das Spiel läuft). */
+  autoUpdate: boolean;
 }
 
 export interface RunningSession {
@@ -102,6 +104,21 @@ export interface DownloadItem {
   isUpdate: boolean;
   /** Reparatur: Die Installation wird neu geladen und ersetzt (nach „Dateien prüfen“). */
   isRepair: boolean;
+  /** Automatisches Update (vom Launcher gestartet). Endet, sobald der Nutzer den Eintrag selbst pausiert. */
+  isAuto: boolean;
+  /** Das automatische Update ist geladen und wartet nur noch darauf, dass das Spiel beendet wird. */
+  waitsForGame: boolean;
+}
+
+/** Patchnotizen einer Version (Text ihres GitHub-Releases, Markdown). */
+export interface ReleaseNote {
+  tag: string;
+  name: string | null;
+  publishedAt: string | null;
+  /** Leer, wenn das Release keinen Text hat. */
+  body: string;
+  /** Der Text war zu lang und wurde gekürzt. */
+  truncated: boolean;
 }
 
 // ---------------------------------------------------------------- Dateien prüfen

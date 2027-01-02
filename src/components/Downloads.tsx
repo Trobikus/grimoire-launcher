@@ -14,11 +14,13 @@ export interface CompletedDownload {
   isUpdate: boolean;
   /** Reparatur einer bestehenden Installation. */
   isRepair: boolean;
+  /** Vom Launcher von selbst eingespielt (automatisches Update). */
+  isAuto: boolean;
 }
 
-/** Art des Eintrags: Reparatur, Update oder Erstinstallation. */
-function kindLabel(item: { isUpdate: boolean; isRepair: boolean }): string {
-  return item.isRepair ? 'Reparatur' : item.isUpdate ? 'Update' : 'Installation';
+/** Art des Eintrags: Reparatur, (automatisches) Update oder Erstinstallation. */
+function kindLabel(item: { isUpdate: boolean; isRepair: boolean; isAuto: boolean }): string {
+  return item.isRepair ? 'Reparatur' : item.isAuto ? 'Automatisches Update' : item.isUpdate ? 'Update' : 'Installation';
 }
 
 interface DownloadsProps {
@@ -402,7 +404,7 @@ export function Downloads({
                       <button type="button" className="dl-title dl-title--small" onClick={() => onOpenGame(done.gameId)}>
                         {game.title}
                       </button>
-                      <span className="dl-chip dl-chip--done">{done.isRepair ? 'Repariert' : done.isUpdate ? 'Aktualisiert' : 'Installiert'}</span>
+                      <span className="dl-chip dl-chip--done">{done.isRepair ? 'Repariert' : done.isAuto ? 'Automatisch aktualisiert' : done.isUpdate ? 'Aktualisiert' : 'Installiert'}</span>
                     </div>
                     <div className="dl-meta">Version {done.tag}</div>
                   </div>
