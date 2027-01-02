@@ -1,6 +1,7 @@
 /* Anmeldesperre: nutzt die Design-Tokens aus App.css. */
 .gate {
-  min-height: 100vh;
+  height: 100%;
+  overflow: auto;
   display: grid;
   place-items: center;
   align-content: center;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import './App.css';
 import { api, errorMessage, VERIFY_CANCELLED } from './api';
 import type { VerifyView } from './verify';
@@ -6,12 +6,32 @@ import type { CatalogEntry, DownloadItem, Game, GameInput, GamePatch, RunningSes
 import { formatPlaytime, formatSpeed } from './format';
 import { isActive, isBusy, percentOf, stateLabel } from './downloads';
 import { isNewerVersion } from './version';
+import { gameMenuEntries, type GameMenuAction, type StopView } from './gameMenu';
 import { notifyOnce } from './notify';
 import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { SkeletonGrid } from './components/Skeleton';
-import { DownloadIcon, LibraryIcon, SettingsIcon, ShopIcon, StoreIcon } from './components/Icons';
+import {
+  CloseIcon,
+  DownloadIcon,
+  EditIcon,
+  FolderIcon,
+  InfoIcon,
+  LibraryIcon,
+  PlayIcon,
+  RemoveIcon,
+  RetryIcon,
+  SettingsIcon,
+  ShieldCheckIcon,
+  ShopIcon,
+  StopIcon,
+  StoreIcon,
+  TrashIcon,
+  UpIcon,
+} from './components/Icons';
+import { ContextMenu, type ContextMenuEntry } from './components/ContextMenu';
+import { GameActionDialog, type GameActionKind } from './components/GameActionDialog';
 import { Downloads, type CompletedDownload } from './components/Downloads';
 import { Store } from './components/Store';
 import { Settings } from './components/Settings';
@@ -20,6 +40,42 @@ import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
 type Tab = 'library' | 'store' | 'shop' | 'downloads' | 'settings';
+
+/** Rechtsklick-Menü einer Spielkarte: für welches Spiel, wo, und wohin der Fokus danach zurückkehrt. */
+interface CardMenu {
+  gameId: string;
+  x: number;
+  y: number;
+  keyboard: boolean;
+  anchor: HTMLElement;
+}
+
+/** „Spiel beenden“ wurde für dieses Spiel angefragt. */
+interface StopRequest extends StopView {
+  gameId: string;
+}
+
+const STOP_IDLE: StopView = { phase: 'idle', message: null };
+/** So lange hat ein Spiel Zeit, auf „Spiel beenden“ zu reagieren, bevor das erzwungene Beenden angeboten wird. */
+const STOP_GRACE_MS = 8000;
+
+const MENU_ICONS: Record<GameMenuAction, ReactNode> = {
+  play: <PlayIcon />,
+  stop: <StopIcon />,
+  stopAgain: <StopIcon />,
+  forceStop: <CloseIcon />,
+  install: <DownloadIcon />,
+  retry: <RetryIcon />,
+  update: <UpIcon />,
+  showDownload: <DownloadIcon />,
+  details: <InfoIcon />,
+  openFolder: <FolderIcon />,
+  verify: <ShieldCheckIcon />,
+  cancelVerify: <CloseIcon />,
+  edit: <EditIcon />,
+  uninstall: <TrashIcon />,
+  remove: <RemoveIcon />,
+};
 
 /** So viele Sekunden Geschwindigkeitsverlauf zeigt die Download-Seite. */
 const SPEED_HISTORY_SECONDS = 60;
@@ -38,6 +94,16 @@ function App() {
   /** „Dateien prüfen“: laufende Prüfung oder ihr Ergebnis (höchstens eine gleichzeitig). */
   const [verify, setVerify] = useState<VerifyView | null>(null);
   const [loaded, setLoaded] = useState(false);
+  /** Offenes Rechtsklick-Menü einer Spielkarte. */
+  const [menu, setMenu] = useState<CardMenu | null>(null);
+  const menuRef = useRef<CardMenu | null>(null);
+  menuRef.current = menu;
+  /** Offene Rückfrage (Deinstallieren, Entfernen, Beenden erzwingen) – aus der Spielansicht oder dem Rechtsklick-Menü. */
+  const [dialog, setDialog] = useState<{ kind: GameActionKind; gameId: string } | null>(null);
+  /** Laufende Bitte „Spiel beenden“ (es läuft immer nur ein Spiel). */
+  const [stop, setStop] = useState<StopRequest | null>(null);
+  /** Spiel, dessen Ansicht gerade offen ist (für Meldungen aus Zeitgebern). */
+  const viewedIdRef = useRef<string | null>(null);
   /** Download-Liste (Warteschlange) mit Fortschritt je Spiel; kommt vollständig vom Backend. */
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   /** In dieser Sitzung abgeschlossene Installationen (neueste zuerst). */
@@ -191,6 +257,52 @@ function App() {
   const activeDownloadGame = activeDownload ? games.find((g) => g.id === activeDownload.gameId) ?? null : null;
   const activePercent = percentOf(activeDownload);
 
+  viewedIdRef.current = tab === 'library' ? selectedId : null;
+  const runningId = tracking?.gameId ?? null;
+
+  // Das Spiel ist beendet: Beenden-Zustand und eine offene „Erzwingen“-Rückfrage zurücksetzen.
+  useEffect(() => {
+    setStop((current) => (current && current.gameId !== runningId ? null : current));
+    setDialog((current) => (current?.kind === 'force' && current.gameId !== runningId ? null : current));
+  }, [runningId]);
+
+  // Reagiert das Spiel nicht auf die Bitte, wird nach einer Frist das erzwungene Beenden angeboten.
+  const stopWaitingFor = stop?.phase === 'requested' ? stop.gameId : null;
+  useEffect(() => {
+    if (!stopWaitingFor) return;
+    const timer = window.setTimeout(() => {
+      setStop((current) => (current?.gameId === stopWaitingFor && current.phase === 'requested' ? { ...current, phase: 'unresponsive' } : current));
+      // In der Spielansicht steht der Hinweis direkt am Knopf; überall sonst braucht es eine Meldung.
+      if (viewedIdRef.current !== stopWaitingFor) {
+        const title = gamesRef.current.find((g) => g.id === stopWaitingFor)?.title ?? 'Das Spiel';
+        setError(
+          `${title} hat sich noch nicht geschlossen. Vielleicht wartet es auf eine Eingabe von dir. Per Rechtsklick auf das Spiel kannst du noch einmal bitten oder das Beenden erzwingen.`,
+        );
+      }
+    }, STOP_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopWaitingFor]);
+
+  // Das Rechtsklick-Menü gehört zur Bibliotheksübersicht: Verlässt man sie oder verschwindet das Spiel, schließt es.
+  const menuGame = menu && tab === 'library' && !selected ? (games.find((g) => g.id === menu.gameId) ?? null) : null;
+  useEffect(() => {
+    if (menu && !menuGame) setMenu(null);
+  }, [menu, menuGame]);
+  const menuEntries: ContextMenuEntry[] = menuGame
+    ? gameMenuEntries({
+        game: menuGame,
+        isRunning: runningId === menuGame.id,
+        otherRunning: runningId !== null && runningId !== menuGame.id,
+        stopPhase: stop?.gameId === menuGame.id ? stop.phase : 'idle',
+        download: downloadOf(menuGame.id),
+        verifying: verify?.phase === 'running' && verify.gameId === menuGame.id,
+        verifyBusyElsewhere: Boolean(verify && verify.phase === 'running' && verify.gameId !== menuGame.id),
+        updateTag:
+          menuGame.install && isNewerVersion(latestTags[menuGame.id] ?? null, menuGame.install.tag) ? latestTags[menuGame.id] : null,
+      }).map((entry) => (entry === 'separator' ? entry : { ...entry, id: entry.action, icon: MENU_ICONS[entry.action] }))
+    : [];
+  const dialogGame = dialog ? (games.find((g) => g.id === dialog.gameId) ?? null) : null;
+
   // Dezente Hintergrund-Prüfung beim Start: Für jedes Repo-Spiel die neueste
   // Version holen (Backend cachet 10 Minuten). Fehler bleiben still.
   useEffect(() => {
@@ -228,15 +340,6 @@ function App() {
     setEditing(null);
   };
 
-  const handlePlay = async () => {
-    if (!selected) return;
-    try {
-      await api.launchGame(selected.id);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
-
   const handlePlayId = async (id: string) => {
     try {
       await api.launchGame(id);
@@ -246,19 +349,19 @@ function App() {
   };
 
   // Fehler dieser drei Aktionen zeigt die Rückfrage in der Spielansicht selbst an (sie bleibt dafür offen).
-  const handleRemove = async () => {
-    if (!selected) return;
-    const { id, title } = selected;
+  const handleRemove = async (id: string) => {
+    const title = gamesRef.current.find((g) => g.id === id)?.title ?? 'Das Spiel';
     await api.removeGame(id);
-    setSelectedId(null);
+    setSelectedId((current) => (current === id ? null : current));
+    // Die Liste sofort nachziehen, damit die Rückfrage nicht auf das Ereignis des Backends warten muss.
+    setGames((prev) => prev.filter((g) => g.id !== id));
     setCompleted((prev) => prev.filter((c) => c.gameId !== id));
     setVerify((prev) => (prev?.gameId === id ? null : prev));
     setNotice(`${title} wurde aus der Bibliothek entfernt.`);
   };
 
-  const handleUninstall = async () => {
-    if (!selected) return;
-    const { id, title } = selected;
+  const handleUninstall = async (id: string) => {
+    const title = gamesRef.current.find((g) => g.id === id)?.title ?? 'Das Spiel';
     const result = await api.uninstallGame(id);
     setCompleted((prev) => prev.filter((c) => c.gameId !== id));
     setVerify((prev) => (prev?.gameId === id ? null : prev));
@@ -272,9 +375,94 @@ function App() {
     }
   };
 
-  const handleStop = async (force: boolean) => {
-    if (!selected) return;
-    await api.stopGame(selected.id, force);
+  /** Bittet das Spiel, sich zu schließen. Reagiert es nicht, wird nach einer Frist das erzwungene Beenden angeboten. */
+  const requestStop = async (id: string) => {
+    setStop({ gameId: id, phase: 'requested', message: null });
+    try {
+      await api.stopGame(id, false);
+    } catch (err) {
+      setStop((prev) => (prev?.gameId === id ? { gameId: id, phase: 'unresponsive', message: errorMessage(err) } : prev));
+    }
+  };
+
+  const stopOf = (id: string): StopView => (stop?.gameId === id ? stop : STOP_IDLE);
+
+  const confirmAction = (kind: GameActionKind, id: string): Promise<void> => {
+    if (kind === 'uninstall') return handleUninstall(id);
+    if (kind === 'remove') return handleRemove(id);
+    return api.stopGame(id, true);
+  };
+
+  const openMenu = (id: string, event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    const anchor = event.currentTarget;
+    // Menütaste bzw. Umschalt+F10: kein Mauszeiger, also an der Karte ausrichten.
+    const keyboard = event.button !== 2 && event.detail === 0;
+    const rect = anchor.getBoundingClientRect();
+    setMenu({
+      gameId: id,
+      x: keyboard ? rect.left + 24 : event.clientX,
+      y: keyboard ? rect.top + 24 : event.clientY,
+      keyboard,
+      anchor,
+    });
+  };
+
+  const closeMenu = useCallback(() => {
+    // Der Fokus kehrt zur Karte zurück (sofern es sie noch gibt).
+    const anchor = menuRef.current?.anchor;
+    setMenu(null);
+    if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+  }, []);
+
+  const runMenuAction = (id: string, action: GameMenuAction) => {
+    const game = gamesRef.current.find((g) => g.id === id);
+    closeMenu();
+    if (!game) return;
+    switch (action) {
+      case 'play':
+        void handlePlayId(id);
+        break;
+      case 'stop':
+      case 'stopAgain':
+        void requestStop(id);
+        break;
+      case 'forceStop':
+        setDialog({ kind: 'force', gameId: id });
+        break;
+      case 'install':
+      case 'retry':
+      case 'update':
+        void handleInstall(id);
+        break;
+      case 'showDownload':
+        setTab('downloads');
+        setSelectedId(null);
+        break;
+      case 'details':
+        setSelectedId(id);
+        break;
+      case 'openFolder':
+        void handleOpenFolder(id);
+        break;
+      case 'verify':
+        // Fortschritt und Ergebnis der Prüfung stehen in der Spielansicht.
+        setSelectedId(id);
+        void handleVerify(id);
+        break;
+      case 'cancelVerify':
+        void handleCancelVerify(id);
+        break;
+      case 'edit':
+        setEditing({ mode: 'edit', game });
+        break;
+      case 'uninstall':
+        setDialog({ kind: 'uninstall', gameId: id });
+        break;
+      case 'remove':
+        setDialog({ kind: 'remove', gameId: id });
+        break;
+    }
   };
 
   const handleVerify = async (id: string) => {
@@ -307,19 +495,17 @@ function App() {
     }
   };
 
-  const handleOpenFolder = async () => {
-    if (!selected) return;
+  const handleOpenFolder = async (id: string) => {
     try {
-      await api.openGameFolder(selected.id);
+      await api.openGameFolder(id);
     } catch (err) {
       setError(errorMessage(err));
     }
   };
 
-  const handleInstall = async () => {
-    if (!selected) return;
+  const handleInstall = async (id: string) => {
     try {
-      await api.installGame(selected.id);
+      await api.installGame(id);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -569,8 +755,10 @@ function App() {
             download={downloadOf(selected.id)}
             verify={verify?.gameId === selected.id ? verify : null}
             verifyBusyElsewhere={Boolean(verify && verify.phase === 'running' && verify.gameId !== selected.id)}
-            onUninstall={handleUninstall}
-            onStop={handleStop}
+            onAskUninstall={() => setDialog({ kind: 'uninstall', gameId: selected.id })}
+            stop={stopOf(selected.id)}
+            onRequestStop={() => void requestStop(selected.id)}
+            onAskForceStop={() => setDialog({ kind: 'force', gameId: selected.id })}
             onVerify={() => void handleVerify(selected.id)}
             onCancelVerify={() => void handleCancelVerify(selected.id)}
             onDismissVerify={() => setVerify(null)}
@@ -580,11 +768,11 @@ function App() {
               setSelectedId(null);
             }}
             onBack={() => setSelectedId(null)}
-            onPlay={handlePlay}
-            onInstall={handleInstall}
+            onPlay={() => void handlePlayId(selected.id)}
+            onInstall={() => void handleInstall(selected.id)}
             onEdit={() => setEditing({ mode: 'edit', game: selected })}
-            onRemove={handleRemove}
-            onOpenFolder={handleOpenFolder}
+            onAskRemove={() => setDialog({ kind: 'remove', gameId: selected.id })}
+            onOpenFolder={() => void handleOpenFolder(selected.id)}
           />
         ) : (
           <Library
@@ -594,11 +782,36 @@ function App() {
             onOpen={setSelectedId}
             onPlay={handlePlayId}
             onAdd={() => setEditing({ mode: 'add' })}
+            onMenu={openMenu}
+            stoppingId={stop?.phase === 'requested' && tracking?.gameId === stop.gameId ? stop.gameId : null}
           />
         )}
       </main>
 
       </div>
+
+      {menuGame && menu && (
+        <ContextMenu
+          key={`${menu.gameId}:${menu.x}:${menu.y}`}
+          x={menu.x}
+          y={menu.y}
+          title={menuGame.title}
+          entries={menuEntries}
+          keyboard={menu.keyboard}
+          onSelect={(action) => runMenuAction(menuGame.id, action as GameMenuAction)}
+          onClose={closeMenu}
+        />
+      )}
+
+      {dialogGame && dialog && (
+        <GameActionDialog
+          key={`${dialog.kind}:${dialog.gameId}`}
+          game={dialogGame}
+          kind={dialog.kind}
+          onConfirm={() => confirmAction(dialog.kind, dialog.gameId)}
+          onClose={() => setDialog(null)}
+        />
+      )}
 
       {editing && (
         <GameForm

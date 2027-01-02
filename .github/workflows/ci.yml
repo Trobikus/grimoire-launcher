@@ -67,6 +67,11 @@ jobs:
       - name: Frontend production build
         run: npm run build
 
+      # Logik der Oberfläche (z. B. Einträge des Rechtsklick-Menüs): ohne Abhängigkeiten, Node führt TypeScript direkt aus.
+      - name: Tests der Oberflächenlogik
+        shell: bash
+        run: npm run test:ui
+
       # Spiel-Anmeldung (sdk/game-auth): ohne Abhängigkeiten, Node führt die TypeScript-Tests direkt aus.
       - name: Tests der Spiel-Anmeldung
         shell: bash

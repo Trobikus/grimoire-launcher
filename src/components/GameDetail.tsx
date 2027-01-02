@@ -2,9 +2,9 @@ import { isNewerVersion } from '../version';
 import { useEffect, useState } from 'react';
 import type { Game, DownloadItem, ReleaseInfo, RunningSession } from '../types';
 import { api, errorMessage } from '../api';
+import type { StopView } from '../gameMenu';
 import { isActive, isPending, percentOf, stateLabel } from '../downloads';
 import { damageSummary, fileCount, verifyPercent, type VerifyView } from '../verify';
-import { ConfirmDialog } from './ConfirmDialog';
 import { FolderIcon, RemoveIcon, ShieldCheckIcon, StopIcon, TrashIcon } from './Icons';
 import './Downloads.css';
 import { formatBytes, formatClock, formatEta, formatSpeed, formatDateTime, formatDaysAgo, formatPlaytimeLong, formatRelativeDay } from '../format';
@@ -25,13 +25,17 @@ interface GameDetailProps {
   onPlay: () => void;
   onInstall: () => void;
   onEdit: () => void;
-  /** Entfernt den Eintrag samt Spielzeit; wirft bei Fehlern. */
-  onRemove: () => Promise<void>;
-  /** Löscht nur die Spieldateien; wirft bei Fehlern. */
-  onUninstall: () => Promise<void>;
+  /** Öffnet die Rückfrage „Aus Bibliothek entfernen“. */
+  onAskRemove: () => void;
+  /** Öffnet die Rückfrage „Deinstallieren“. */
+  onAskUninstall: () => void;
   onOpenFolder: () => void;
-  /** Beendet das laufende Spiel (höflich oder erzwungen); wirft bei Fehlern. */
-  onStop: (force: boolean) => Promise<void>;
+  /** Stand von „Spiel beenden“ für dieses Spiel. */
+  stop: StopView;
+  /** Bittet das laufende Spiel, sich zu schließen. */
+  onRequestStop: () => void;
+  /** Öffnet die Rückfrage „Beenden erzwingen“. */
+  onAskForceStop: () => void;
   onVerify: () => void;
   onCancelVerify: () => void;
   /** Blendet das Prüfergebnis aus. */
@@ -39,13 +43,9 @@ interface GameDetailProps {
   onRepair: () => void;
 }
 
-/** So lange hat ein Spiel Zeit, auf „Spiel beenden“ zu reagieren, bevor das erzwungene Beenden angeboten wird. */
-const STOP_GRACE_MS = 8000;
 /** So viele betroffene Dateien zeigt das Prüfergebnis namentlich. */
 const LISTED_FILES = 6;
 
-type StopState = { phase: 'idle' } | { phase: 'requested' } | { phase: 'unresponsive'; message: string | null };
-type Dialog = 'uninstall' | 'remove' | 'force' | null;
 
 /** Läuft die Sitzung, tickt die Uhr jede Sekunde, sonst nicht. */
 function useNow(active: boolean): number {
@@ -77,10 +77,12 @@ export function GameDetail({
   onPlay,
   onInstall,
   onEdit,
-  onRemove,
-  onUninstall,
+  onAskRemove,
+  onAskUninstall,
   onOpenFolder,
-  onStop,
+  stop,
+  onRequestStop,
+  onAskForceStop,
   onVerify,
   onCancelVerify,
   onDismissVerify,
@@ -88,10 +90,6 @@ export function GameDetail({
 }: GameDetailProps) {
   const isRunning = gameIsRunning(running, game.id);
   const now = useNow(isRunning);
-  const [dialog, setDialog] = useState<Dialog>(null);
-  const [dialogBusy, setDialogBusy] = useState(false);
-  const [dialogError, setDialogError] = useState<string | null>(null);
-  const [stop, setStop] = useState<StopState>({ phase: 'idle' });
   const [installSize, setInstallSize] = useState<number | null>(null);
   const [check, setCheck] = useState<CheckState>({ status: 'idle' });
   const elapsedSeconds = isRunning && running ? Math.max(0, Math.floor((now - Date.parse(running.start)) / 1000)) : 0;
@@ -110,7 +108,7 @@ export function GameDetail({
   const swapping = download?.state === 'verifying' || download?.state === 'installing';
   const downloadActive = Boolean(download && isActive(download));
 
-  // Belegter Speicherplatz der Installation (für die Kennzahl und die Rückfrage beim Deinstallieren).
+  // Belegter Speicherplatz der Installation (für die Kennzahl).
   useEffect(() => {
     let disposed = false;
     setInstallSize(null);
@@ -124,49 +122,6 @@ export function GameDetail({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game.id, installedAt]);
-
-  // Das Spiel ist beendet: Beenden-Zustand und eine offene „Erzwingen“-Rückfrage zurücksetzen.
-  useEffect(() => {
-    if (isRunning) return;
-    setStop({ phase: 'idle' });
-    setDialog((current) => (current === 'force' ? null : current));
-  }, [isRunning]);
-
-  // Reagiert das Spiel nicht auf die Bitte, wird nach einer Frist das erzwungene Beenden angeboten.
-  useEffect(() => {
-    if (stop.phase !== 'requested') return;
-    const timer = window.setTimeout(() => setStop({ phase: 'unresponsive', message: null }), STOP_GRACE_MS);
-    return () => window.clearTimeout(timer);
-  }, [stop.phase]);
-
-  const requestStop = async () => {
-    setStop({ phase: 'requested' });
-    try {
-      await onStop(false);
-    } catch (err) {
-      setStop({ phase: 'unresponsive', message: errorMessage(err) });
-    }
-  };
-
-  const openDialog = (next: Dialog) => {
-    setDialogError(null);
-    setDialogBusy(false);
-    setDialog(next);
-  };
-
-  /** Führt die bestätigte Aktion aus; bei einem Fehler bleibt die Rückfrage mit der Meldung offen. */
-  const confirmDialog = async (action: () => Promise<void>) => {
-    setDialogBusy(true);
-    setDialogError(null);
-    try {
-      await action();
-      setDialog(null);
-    } catch (err) {
-      setDialogError(errorMessage(err));
-    } finally {
-      setDialogBusy(false);
-    }
-  };
 
   const playtime = game.stats.totalSeconds > 0 ? formatPlaytimeLong(game.stats.totalSeconds) : null;
   // Warum „Dateien prüfen“ bzw. „Deinstallieren“/„Entfernen“ gerade nicht gehen (null = möglich).
@@ -235,7 +190,7 @@ export function GameDetail({
                 <button
                   type="button"
                   className="manage__item"
-                  onClick={() => openDialog('uninstall')}
+                  onClick={onAskUninstall}
                   disabled={changeBlocked !== null}
                   title={changeBlocked ?? undefined}
                 >
@@ -246,7 +201,7 @@ export function GameDetail({
             <button
               type="button"
               className="manage__item manage__item--danger"
-              onClick={() => openDialog('remove')}
+              onClick={onAskRemove}
               disabled={changeBlocked !== null}
               title={changeBlocked ?? undefined}
             >
@@ -284,7 +239,7 @@ export function GameDetail({
                 </div>
                 <div className="stopbox">
                   {stop.phase === 'idle' && (
-                    <button type="button" className="btn" onClick={requestStop}>
+                    <button type="button" className="btn" onClick={onRequestStop}>
                       <StopIcon /> Spiel beenden
                     </button>
                   )}
@@ -298,10 +253,10 @@ export function GameDetail({
                       <p className="stopbox__note" role="status">
                         {stop.message ?? 'Das Spiel hat sich noch nicht geschlossen. Vielleicht wartet es auf eine Eingabe von dir.'}
                       </p>
-                      <button type="button" className="btn btn--ghost" onClick={requestStop}>
+                      <button type="button" className="btn btn--ghost" onClick={onRequestStop}>
                         Noch einmal bitten
                       </button>
-                      <button type="button" className="btn btn--danger" onClick={() => openDialog('force')}>
+                      <button type="button" className="btn btn--danger" onClick={onAskForceStop}>
                         Beenden erzwingen
                       </button>
                     </>
@@ -592,94 +547,6 @@ export function GameDetail({
           )}
         </div>
       </div>
-
-      {dialog === 'uninstall' && (
-        <ConfirmDialog
-          title={`${game.title} deinstallieren?`}
-          confirmLabel="Deinstallieren"
-          busyLabel="Wird deinstalliert…"
-          danger
-          busy={dialogBusy}
-          error={dialogError}
-          onConfirm={() => confirmDialog(onUninstall)}
-          onCancel={() => setDialog(null)}
-        >
-          <p>
-            Die Spieldateien werden von diesem PC gelöscht
-            {installSize !== null && installSize > 0 ? (
-              <>
-                {' '}
-                – <strong>{formatBytes(installSize)}</strong> werden frei
-              </>
-            ) : null}
-            .
-          </p>
-          <ul className="confirm__list">
-            <li className="confirm__keep">
-              <strong>Bleibt erhalten:</strong> {playtime ? `deine Spielzeit (${playtime}), der Sitzungsverlauf` : 'Spielzeit, Sitzungsverlauf'} und der Eintrag in
-              der Bibliothek. Du kannst das Spiel jederzeit neu installieren.
-            </li>
-            <li className="confirm__lose">
-              <strong>Wird gelöscht:</strong> alles im Installationsordner – auch Spielstände oder Einstellungen, falls das Spiel sie dort ablegt.
-            </li>
-          </ul>
-        </ConfirmDialog>
-      )}
-
-      {dialog === 'remove' && (
-        <ConfirmDialog
-          title={`${game.title} aus der Bibliothek entfernen?`}
-          confirmLabel="Endgültig entfernen"
-          busyLabel="Wird entfernt…"
-          danger
-          busy={dialogBusy}
-          error={dialogError}
-          onConfirm={() => confirmDialog(onRemove)}
-          onCancel={() => setDialog(null)}
-        >
-          <p>
-            Der Eintrag wird samt {playtime ? <strong>Spielzeit ({playtime})</strong> : 'Spielzeit'} und Sitzungsverlauf endgültig gelöscht. Das lässt sich nicht
-            rückgängig machen.
-          </p>
-          <ul className="confirm__list">
-            {repo ? (
-              installed && (
-                <li className="confirm__lose">
-                  <strong>Wird gelöscht:</strong> auch die Spieldateien auf diesem PC
-                  {installSize !== null && installSize > 0 ? ` (${formatBytes(installSize)})` : ''}.
-                </li>
-              )
-            ) : (
-              <li className="confirm__keep">
-                <strong>Bleibt erhalten:</strong> die Dateien des Spiels auf deinem PC. Es verschwindet nur aus dem Launcher.
-              </li>
-            )}
-            {repo && installed && (
-              <li className="confirm__keep">
-                <strong>Nur Platz schaffen?</strong> Dann wähle stattdessen „Deinstallieren“ – dabei bleibt die Spielzeit erhalten.
-              </li>
-            )}
-          </ul>
-        </ConfirmDialog>
-      )}
-
-      {dialog === 'force' && (
-        <ConfirmDialog
-          title={`${game.title} sofort beenden?`}
-          confirmLabel="Beenden erzwingen"
-          busyLabel="Wird beendet…"
-          danger
-          busy={dialogBusy}
-          error={dialogError}
-          onConfirm={() => confirmDialog(() => onStop(true))}
-          onCancel={() => setDialog(null)}
-        >
-          <p>
-            Das Spiel wird ohne Rückfrage geschlossen. <strong>Nicht gespeicherter Fortschritt geht dabei verloren.</strong>
-          </p>
-          <p>Die bisherige Spielzeit dieser Sitzung wird wie gewohnt gezählt.</p>
-        </ConfirmDialog>
-      )}
     </section>
   );
 }
