@@ -3,11 +3,12 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
   AuthStatus,
+  DownloadItem,
   Game,
   GameInput,
   GamePatch,
   InstallFinished,
-  InstallProgress,
+  InstallSpace,
   ReleaseInfo,
   RunningSession,
   Settings,
@@ -63,11 +64,25 @@ export const api = {
   /** Neuestes Release eines Repos samt OS-passendem Asset (mit Cache). */
   fetchLatestRelease: (owner: string, name: string, assetPattern?: string | null) =>
     invoke<ReleaseInfo>('fetch_latest_release', { owner, name, assetPattern: assetPattern ?? null }),
-  /** Startet Download + Installation; Fortschritt/Ergebnis per Events. */
+  /**
+   * Stellt Download + Installation in die Warteschlange (ein pausierter oder gescheiterter Download wird
+   * fortgesetzt). Fortschritt per `onDownloadsChanged`, Ergebnis per `onInstallFinished`.
+   */
   installGame: (id: string) => invoke<void>('install_game', { id }),
 
-  onInstallProgress: (callback: (progress: InstallProgress) => void): Promise<UnlistenFn> =>
-    listen<InstallProgress>('install:progress', (event) => callback(event.payload)),
+  // ------------------------------------------------------------------ Downloads
+
+  getDownloads: () => invoke<DownloadItem[]>('get_downloads'),
+  pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
+  resumeDownload: (id: string) => invoke<void>('resume_download', { id }),
+  /** Bricht ab und verwirft das bisher Geladene. */
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
+  /** Zieht einen Download vor; der laufende reiht sich dahinter wieder ein. */
+  prioritizeDownload: (id: string) => invoke<void>('prioritize_download', { id }),
+  getInstallSpace: () => invoke<InstallSpace>('get_install_space'),
+  /** Die ganze Liste bei jeder Änderung (Fortschritt, Zustand, Reihenfolge). */
+  onDownloadsChanged: (callback: (items: DownloadItem[]) => void): Promise<UnlistenFn> =>
+    listen<DownloadItem[]>('downloads:changed', (event) => callback(event.payload)),
   onInstallFinished: (callback: (result: InstallFinished) => void): Promise<UnlistenFn> =>
     listen<InstallFinished>('install:finished', (event) => callback(event.payload)),
 

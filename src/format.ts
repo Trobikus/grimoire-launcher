@@ -92,3 +92,19 @@ export function parentDir(path: string): string {
   const index = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
   return index > 0 ? path.slice(0, index) : '';
 }
+
+/** „3,4 MB/s“, „512 KB/s“ – Download-Geschwindigkeit. */
+export function formatSpeed(bytesPerSecond: number): string {
+  return `${formatBytes(Math.max(0, Math.round(bytesPerSecond)))}/s`;
+}
+
+/** Restzeit: „45 Sek.“, „3 Min.“, „1 Std. 20 Min.“ */
+export function formatEta(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  if (whole < 60) return `${Math.max(1, whole)} Sek.`;
+  const minutes = Math.round(whole / 60);
+  if (minutes < 60) return `${minutes} Min.`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} Std.` : `${hours} Std. ${rest} Min.`;
+}

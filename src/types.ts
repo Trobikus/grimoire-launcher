@@ -80,11 +80,32 @@ export interface ReleaseInfo {
   assetCount: number;
 }
 
-/** Fortschritt eines laufenden Downloads. */
-export interface InstallProgress {
+/** Zustand eines Eintrags der Download-Liste. */
+export type DownloadState = 'queued' | 'preparing' | 'downloading' | 'paused' | 'verifying' | 'installing' | 'failed';
+
+/** Ein Eintrag der Download-Liste (Warteschlange); es lädt immer nur einer gleichzeitig. */
+export interface DownloadItem {
   gameId: string;
+  state: DownloadState;
   downloaded: number;
+  /** Gesamtgröße in Bytes; null, solange unbekannt. */
   total: number | null;
+  /** Geglättete Geschwindigkeit in Bytes pro Sekunde. */
+  speedBps: number;
+  /** Geschätzte Restzeit in Sekunden; null, wenn nicht schätzbar. */
+  etaSeconds: number | null;
+  /** Version, die geladen wird (sobald bekannt). */
+  tag: string | null;
+  /** Fehlermeldung bei `failed`. */
+  error: string | null;
+  /** Aktualisierung eines installierten Spiels (sonst Erstinstallation). */
+  isUpdate: boolean;
+}
+
+/** Freier Speicherplatz am Installationsort. */
+export interface InstallSpace {
+  path: string;
+  freeBytes: number | null;
 }
 
 /** Ergebnis einer Installation. */
@@ -118,6 +139,8 @@ export interface Settings {
   installDir: string | null;
   /** Desktop-Benachrichtigungen über neue Versionen (nur bei nicht fokussiertem Fenster). */
   notifications: boolean;
+  /** Bandbreitenlimit für Spiel-Downloads in KB/s; 0 = unbegrenzt. */
+  downloadLimitKbps: number;
 }
 
 /** Zustand der Kontoanmeldung (ohne Token: die bleiben im Backend). */

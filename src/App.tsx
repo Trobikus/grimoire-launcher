@@ -1,22 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import { api, errorMessage } from './api';
-import type { CatalogEntry, Game, GameInput, GamePatch, InstallProgress, RunningSession } from './types';
-import { formatPlaytime } from './format';
+import type { CatalogEntry, DownloadItem, Game, GameInput, GamePatch, RunningSession } from './types';
+import { formatPlaytime, formatSpeed } from './format';
+import { isActive, isBusy, percentOf, stateLabel } from './downloads';
 import { isNewerVersion } from './version';
 import { notifyOnce } from './notify';
 import { Library } from './components/Library';
 import { GameDetail } from './components/GameDetail';
 import { GameForm } from './components/GameForm';
 import { SkeletonGrid } from './components/Skeleton';
-import { LibraryIcon, SettingsIcon, ShopIcon, StoreIcon } from './components/Icons';
+import { DownloadIcon, LibraryIcon, SettingsIcon, ShopIcon, StoreIcon } from './components/Icons';
+import { Downloads, type CompletedDownload } from './components/Downloads';
 import { Store } from './components/Store';
 import { Settings } from './components/Settings';
 import { SHOP_PURCHASES_ENABLED, SHOP_VISIBLE, ShopPage, shopApi } from './features/shop';
 import { UpdateBanner, useAppVersion } from './components/UpdateBanner';
 
 type Editing = { mode: 'add' } | { mode: 'edit'; game: Game } | null;
-type Tab = 'library' | 'store' | 'shop' | 'settings';
+type Tab = 'library' | 'store' | 'shop' | 'downloads' | 'settings';
+
+/** So viele Sekunden Geschwindigkeitsverlauf zeigt die Download-Seite. */
+const SPEED_HISTORY_SECONDS = 60;
 
 function App() {
   const [tab, setTab] = useState<Tab>('library');
@@ -28,8 +33,14 @@ function App() {
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
-  const [installingIds, setInstallingIds] = useState<Set<string>>(new Set());
+  /** Download-Liste (Warteschlange) mit Fortschritt je Spiel; kommt vollständig vom Backend. */
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  /** In dieser Sitzung abgeschlossene Installationen (neueste zuerst). */
+  const [completed, setCompleted] = useState<CompletedDownload[]>([]);
+  const [speedHistory, setSpeedHistory] = useState<number[]>([]);
+  const downloadsRef = useRef<DownloadItem[]>([]);
+  /** Zuletzt gesehener Stand je Spiel – auch nachdem der Eintrag die Liste verlassen hat. */
+  const lastSeenRef = useRef<Record<string, DownloadItem>>({});
   /** gameId -> neueste bekannte Version (für die Update-Badges auf den Karten). */
   const [latestTags, setLatestTags] = useState<Record<string, string>>({});
   const appVersion = useAppVersion();
@@ -70,26 +81,30 @@ function App() {
       else unlisteners.push(un);
     });
 
-    api.onInstallProgress((progress) => {
-      setInstallProgress(progress);
-      setInstallingIds((prev) => new Set(prev).add(progress.gameId));
-    }).then((un) => {
-      if (disposed) un();
-      else unlisteners.push(un);
+    const applyDownloads = (items: DownloadItem[]) => {
+      downloadsRef.current = items;
+      for (const item of items) lastSeenRef.current[item.gameId] = item;
+      setDownloads(items);
+    };
+    // Erst zuhören, dann den Stand holen: so geht keine Änderung dazwischen verloren.
+    api.onDownloadsChanged(applyDownloads).then((un) => {
+      if (disposed) {
+        un();
+        return;
+      }
+      unlisteners.push(un);
+      api.getDownloads().then((items) => !disposed && applyDownloads(items)).catch((err) => setError(errorMessage(err)));
     });
 
     api.onInstallFinished((result) => {
-      setInstallingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(result.gameId);
-        return next;
-      });
-      setInstallProgress(null);
       if (result.error) {
         setError(`Installation fehlgeschlagen: ${result.error}`);
       } else if (result.tag) {
+        const tag = result.tag;
         // Neuinstallation: Version direkt übernehmen.
-        setLatestTags((prev) => ({ ...prev, [result.gameId]: result.tag! }));
+        setLatestTags((prev) => ({ ...prev, [result.gameId]: tag }));
+        const isUpdate = lastSeenRef.current[result.gameId]?.isUpdate ?? false;
+        setCompleted((prev) => [{ gameId: result.gameId, tag, isUpdate }, ...prev.filter((c) => c.gameId !== result.gameId)]);
       }
       api.listGames().then(setGames).catch((err) => setError(errorMessage(err)));
     }).then((un) => {
@@ -110,6 +125,22 @@ function App() {
     // `editing` nur im Key-Handler relevant; kein erneutes Anmelden der Listener nötig.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
+
+  // Geschwindigkeitsverlauf für die Download-Seite: einmal pro Sekunde, solange etwas lädt.
+  const downloading = downloads.some((d) => d.state === 'downloading');
+  useEffect(() => {
+    if (!downloading) {
+      setSpeedHistory([]);
+      return;
+    }
+    const sample = () => {
+      const current = downloadsRef.current.find((d) => d.state === 'downloading');
+      setSpeedHistory((prev) => [...prev, current?.speedBps ?? 0].slice(-SPEED_HISTORY_SECONDS));
+    };
+    sample();
+    const timer = window.setInterval(sample, 1000);
+    return () => window.clearInterval(timer);
+  }, [downloading]);
 
   // Beim allerersten Start (wenn die Bibliothek noch leer ist): Direkt den Store-Tab zeigen
   useEffect(() => {
@@ -134,6 +165,10 @@ function App() {
   const selected = games.find((g) => g.id === selectedId) ?? null;
   const runningGame = tracking ? games.find((g) => g.id === tracking.gameId) ?? null : null;
   const totalSeconds = games.reduce((sum, g) => sum + g.stats.totalSeconds, 0);
+  const downloadOf = (id: string | null | undefined) => (id ? downloads.find((d) => d.gameId === id) ?? null : null);
+  const activeDownload = downloads.find(isActive) ?? null;
+  const activeDownloadGame = activeDownload ? games.find((g) => g.id === activeDownload.gameId) ?? null : null;
+  const activePercent = percentOf(activeDownload);
 
   // Dezente Hintergrund-Prüfung beim Start: Für jedes Repo-Spiel die neueste
   // Version holen (Backend cachet 10 Minuten). Fehler bleiben still.
@@ -212,7 +247,6 @@ function App() {
     if (!selected) return;
     try {
       await api.installGame(selected.id);
-      setInstallingIds((prev) => new Set(prev).add(selected.id));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -260,7 +294,6 @@ function App() {
       if (!targetId) return;
 
       await api.installGame(targetId);
-      setInstallingIds((prev) => new Set(prev).add(targetId!));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -319,6 +352,22 @@ function App() {
           )}
           <button
             type="button"
+            className={`nav-btn ${tab === 'downloads' ? 'nav-btn--active' : ''}`}
+            aria-current={tab === 'downloads' ? 'page' : undefined}
+            onClick={() => {
+              setTab('downloads');
+              setSelectedId(null);
+            }}
+          >
+            <DownloadIcon /> Downloads
+            {downloads.length > 0 && (
+              <span className="nav-btn__badge" aria-label={`${downloads.length} ${downloads.length === 1 ? 'Eintrag' : 'Einträge'}`}>
+                {downloads.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`nav-btn ${tab === 'settings' ? 'nav-btn--active' : ''}`}
             aria-current={tab === 'settings' ? 'page' : undefined}
             onClick={() => {
@@ -331,6 +380,32 @@ function App() {
         </nav>
 
         <div className="app__status">
+          {activeDownload && (
+            <button
+              type="button"
+              className="side-dl"
+              onClick={() => {
+                setTab('downloads');
+                setSelectedId(null);
+              }}
+              aria-label={`Download ${activeDownloadGame?.title ?? ''} anzeigen`}
+            >
+              <span className="side-dl__title">{activeDownloadGame?.title ?? 'Download'}</span>
+              <span className={`dl-bar${activePercent === null || activeDownload.state !== 'downloading' ? ' dl-bar--busy' : ''}`} aria-hidden="true">
+                <span className="dl-bar__fill" style={{ display: 'block', width: `${activePercent ?? 100}%` }} />
+              </span>
+              <span className="side-dl__meta">
+                {activeDownload.state === 'downloading' ? (
+                  <>
+                    <span>{activePercent !== null ? `${activePercent} %` : 'Lädt…'}</span>
+                    <span>{formatSpeed(activeDownload.speedBps)}</span>
+                  </>
+                ) : (
+                  <span>{stateLabel(activeDownload)}</span>
+                )}
+              </span>
+            </button>
+          )}
           {runningGame ? (
             <span className="app__live">
               <span className="pulse" />
@@ -345,7 +420,7 @@ function App() {
       </aside>
 
       <div className="app__content">
-      <UpdateBanner blocked={Boolean(tracking) || installingIds.size > 0} />
+      <UpdateBanner blocked={Boolean(tracking) || downloads.some(isBusy)} />
 
       {error && (
         <div className="alert alert--toast" role="alert">
@@ -361,13 +436,32 @@ function App() {
           <SkeletonGrid label="Bibliothek wird geladen…" />
         ) : tab === 'settings' ? (
           <Settings appVersion={appVersion} onError={setError} />
+        ) : tab === 'downloads' ? (
+          <Downloads
+            downloads={downloads}
+            games={games}
+            completed={completed}
+            speedHistory={speedHistory}
+            gameRunning={Boolean(tracking)}
+            onOpenGame={(id) => {
+              setTab('library');
+              setSelectedId(id);
+            }}
+            onPlay={handlePlayId}
+            onClearCompleted={() => setCompleted([])}
+            onOpenStore={() => {
+              setTab('store');
+              setStoreReset((n) => n + 1);
+            }}
+            onError={setError}
+          />
         ) : tab === 'shop' && SHOP_VISIBLE ? (
           <ShopPage api={shopApi} purchasesEnabled={SHOP_PURCHASES_ENABLED} online onError={setError} />
         ) : tab === 'store' ? (
           <Store
             games={games}
-            installingIds={installingIds}
-            installProgress={installProgress}
+            downloads={downloads}
+            onOpenDownloads={() => setTab('downloads')}
             latestTags={latestTags}
             resetSignal={storeReset}
             onInstallStoreGame={handleStoreInstall}
@@ -381,8 +475,11 @@ function App() {
           <GameDetail
             game={selected}
             running={tracking}
-            installing={installingIds.has(selected.id)}
-            installProgress={installProgress?.gameId === selected.id ? installProgress : null}
+            download={downloadOf(selected.id)}
+            onOpenDownloads={() => {
+              setTab('downloads');
+              setSelectedId(null);
+            }}
             onBack={() => setSelectedId(null)}
             onPlay={handlePlay}
             onInstall={handleInstall}

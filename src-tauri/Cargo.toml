@@ -35,6 +35,8 @@ base64 = "0.22"
 url = "2"
 keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }
 getrandom = "0.2"
+# Spiel-Downloads: Warten auf das Netz mit Zeitlimit, damit Pause und Abbruch sofort greifen.
+tokio = { version = "1", features = ["time"] }
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -57,4 +59,8 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 
 [target.'cfg(windows)'.dependencies]
 # Prozessidentität (Startzeit, Exit-Status) ohne externe Programme wie tasklist.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+# Freier Speicherplatz (statvfs) für die Prüfung vor Downloads.
+libc = "0.2"

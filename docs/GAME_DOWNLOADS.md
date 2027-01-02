@@ -29,3 +29,15 @@ Der Link ist ein Geheimnis auf Zeit. Er bleibt im Rust-Teil, erreicht nie die Ob
 Der Rückfall auf GitHub bei 404 gilt, solange ein Spiel noch nicht auf der Website veröffentlicht ist (auch ein Worker ohne die neuen Adressen antwortet mit 404). So kann der Launcher ausgeliefert werden, bevor alle Spiele hochgeladen sind. Sobald alle Spiele auf der Website liegen, kann der Rückfall in `install::select_package` und `commands::fetch_latest_release` entfernt werden. Für ein Bezahlspiel muss das öffentliche GitHub-Release ohnehin verschwinden, sonst lässt sich die Besitzprüfung umgehen.
 
 Ältere Launcher (bis 0.5.x) laden weiter von GitHub. GitHub-Releases deshalb erst entfernen, wenn die neue Launcher-Version verteilt ist.
+
+## Download-Verwaltung (`downloads.rs`)
+
+Stand 2027-01-01. Installationen laufen über eine Warteschlange; es lädt immer genau ein Spiel.
+
+- **Liste und Fortschritt:** Die Oberfläche bekommt die ganze Liste als `downloads:changed` (Zustand, Bytes, Geschwindigkeit, Restzeit je Spiel). Das frühere `install:progress` gibt es nicht mehr; `install:finished` meldet weiter Erfolg oder Fehler.
+- **Pause, Fortsetzen, Abbrechen, Vorziehen:** Commands `pause_download`, `resume_download`, `cancel_download`, `prioritize_download`. Der laufende Download prüft den Wunsch zwischen zwei Datenblöcken und auch, während das Netz hängt. Bei Pause bleibt die `.part`-Datei liegen und wird per `Range` fortgesetzt; der Link der Website wird beim Fortsetzen neu geholt. Abbrechen verwirft das Geladene.
+- **Bandbreitenlimit:** Einstellung `downloadLimitKbps` (0 = unbegrenzt), gilt sofort auch für den laufenden Download.
+- **Speicherplatz:** Vor dem ersten Byte wird geprüft, ob der Rest des Downloads und die Installation passen (`diskspace.rs`; auf demselben Laufwerk zählt die Summe). Nach dem Download folgt bei ZIP die genaue Prüfung mit der entpackten Größe.
+- **Neustart:** Die Liste steht in `downloads.json`. Nach einem Neustart sind alle Einträge pausiert und laden erst auf Knopfdruck weiter.
+- **Läuft das Spiel,** wenn sein Update installiert werden soll, scheitert der Eintrag mit Hinweis; der fertige Download bleibt liegen und „Erneut versuchen“ installiert ihn ohne neues Laden.
+- Keine Daten seit 60 Sekunden gelten als Abbruch (fortsetzbar), statt wie früher bis zu sechs Stunden zu warten.
