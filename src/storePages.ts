@@ -24,7 +24,7 @@ import archivWaechter from './assets/store/archiv-des-vergessens/waechter.webp';
 import thalmyraArtwork from './assets/store/thalmyra/artwork.webp';
 import thalmyraGasse from './assets/store/thalmyra/gasse.webp';
 import thalmyraSpielansicht from './assets/store/thalmyra/spielansicht.webp';
-import thalmyraWeizenau from './assets/store/thalmyra/weizenau.webp';
+import thalmyraEmberford from './assets/store/thalmyra/emberford.webp';
 import thalmyraPolarlicht from './assets/store/thalmyra/polarlicht.webp';
 import thalmyraInventar from './assets/store/thalmyra/inventar.webp';
 import thalmyraFirnhag from './assets/store/thalmyra/firnhag.webp';
@@ -128,7 +128,7 @@ const PAGES: Record<string, StorePageContent> = {
     media: [
       { type: 'image', src: thalmyraGasse, alt: 'Eine Gasse in Emberford mit Laternen, Holzhäusern und Kopfsteinpflaster', caption: 'Eine Gasse in Emberford' },
       { type: 'image', src: thalmyraSpielansicht, alt: 'Die Spielfigur in Rüstung in Emberford, mit kleiner Karte, Kompass, Lebens- und Ausdauerleiste', caption: 'Unterwegs in der Stadt' },
-      { type: 'image', src: thalmyraWeizenau, alt: 'Das Dorf Weizenau mit Strohdächern im Abendlicht', caption: 'Weizenau am Abend' },
+      { type: 'image', src: thalmyraEmberford, alt: 'Die ummauerte Stadt Emberford von oben, mit Fluss, Hügeln und Wäldern bis zum Horizont', caption: 'Emberford von oben' },
       { type: 'image', src: thalmyraPolarlicht, alt: 'Verschneite Hügel mit Tannen unter Sternen und grünem Polarlicht', caption: 'Polarlicht über den Sternhöhen' },
       { type: 'image', src: thalmyraInventar, alt: 'Das Inventar mit der Spielfigur in Rüstung, Werten und Gegenständen', caption: 'Inventar und Ausrüstung' },
       { type: 'image', src: thalmyraFirnhag, alt: 'Das Dorf Firnhag mit verschneiten Dächern vor einem Berg', caption: 'Firnhag im Schnee' },
