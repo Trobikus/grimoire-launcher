@@ -367,10 +367,7 @@ pub fn parse_release_notes(json: &[u8]) -> Result<Vec<ReleaseNote>, String> {
         .filter(|r| !r.draft && !r.prerelease)
         .filter_map(|r| {
             let tag = r.tag_name.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
-            let text = r.body.unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
-            let text = text.trim();
-            let truncated = text.chars().count() > MAX_NOTE_CHARS;
-            let body: String = if truncated { text.chars().take(MAX_NOTE_CHARS).collect() } else { text.to_string() };
+            let (body, truncated) = limit_note_text(&r.body.unwrap_or_default());
             Some(ReleaseNote {
                 tag,
                 name: r.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
@@ -381,6 +378,48 @@ pub fn parse_release_notes(json: &[u8]) -> Result<Vec<ReleaseNote>, String> {
         })
         .take(NOTES_PER_REPO)
         .collect())
+}
+
+/// Vereinheitlicht Zeilenenden, entfernt den Rand und kürzt an einer Zeichengrenze auf die erlaubte Länge.
+/// Liefert den Text und ob gekürzt wurde.
+pub fn limit_note_text(raw: &str) -> (String, bool) {
+    let text = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text.trim();
+    let truncated = text.chars().count() > MAX_NOTE_CHARS;
+    (if truncated { text.chars().take(MAX_NOTE_CHARS).collect() } else { text.to_string() }, truncated)
+}
+
+/// Führt die Notizen der Website mit denen der GitHub-Releases zusammen, für Spiele, die der Launcher von der
+/// Website lädt. `current` ist die Version, die die Website gerade ausliefert:
+/// - Sie steht immer oben. Liefert die Website keinen Text mit, gilt der Text des gleichnamigen GitHub-Releases.
+/// - GitHub-Versionen, die neuer sind als die der Website, fehlen: Der Launcher kann sie (noch) nicht installieren.
+/// - Ältere GitHub-Versionen folgen als Verlauf.
+pub fn merge_release_notes(current: Option<ReleaseNote>, github: Vec<ReleaseNote>) -> Vec<ReleaseNote> {
+    use std::cmp::Ordering;
+    let Some(mut current) = current else { return github };
+    let mut older = Vec::new();
+    for note in github {
+        let order = crate::version::compare(&note.tag, &current.tag)
+            .or_else(|| note.tag.eq_ignore_ascii_case(&current.tag).then_some(Ordering::Equal));
+        match order {
+            Some(Ordering::Equal) => {
+                if current.body.is_empty() {
+                    current.body = note.body;
+                    current.truncated = note.truncated;
+                }
+                if current.name.is_none() {
+                    current.name = note.name;
+                }
+                if current.published_at.is_none() {
+                    current.published_at = note.published_at;
+                }
+            }
+            Some(Ordering::Less) => older.push(note),
+            // Neuer als die Website, oder nicht vergleichbar: gehört nicht in den Verlauf dieses Spiels.
+            Some(Ordering::Greater) | None => {}
+        }
+    }
+    std::iter::once(current).chain(older).take(NOTES_PER_REPO).collect()
 }
 
 /// Repo (`owner/name`, klein) -> Patchnotizen und Zeitpunkt des Abrufs.
@@ -465,6 +504,30 @@ mod tests {
         assert_eq!(notes[0].published_at.as_deref(), Some("2026-11-02T10:00:00Z"));
         assert_eq!((notes[1].name.as_deref(), notes[1].body.as_str()), (None, ""), "ein Release ohne Text bleibt in der Liste");
         assert!(!notes[0].truncated);
+    }
+
+    fn note(tag: &str, body: &str) -> ReleaseNote {
+        ReleaseNote { tag: tag.into(), name: None, published_at: None, body: body.into(), truncated: false }
+    }
+
+    #[test]
+    fn website_notes_lead_and_newer_github_versions_are_hidden() {
+        let github = vec![note("v0.6.0", "noch nicht auf der Website"), note("v0.5.0", "GitHub-Text"), note("v0.4.8", "alt"), note("nightly", "?")];
+        // Die Website liefert v0.5.0 mit eigenem Text aus.
+        let merged = merge_release_notes(Some(note("v0.5.0", "Website-Text")), github.clone());
+        assert_eq!(merged.iter().map(|n| (n.tag.as_str(), n.body.as_str())).collect::<Vec<_>>(), [("v0.5.0", "Website-Text"), ("v0.4.8", "alt")]);
+        // Ohne Text der Website gilt der des gleichnamigen GitHub-Releases (auch bei abweichender Schreibweise des Tags).
+        let mut named = github.clone();
+        named[1].name = Some("Herbst-Update".into());
+        named[1].published_at = Some("2026-12-22T15:00:00Z".into());
+        let merged = merge_release_notes(Some(note("0.5.0", "")), named);
+        assert_eq!((merged[0].tag.as_str(), merged[0].body.as_str(), merged[0].name.as_deref()), ("0.5.0", "GitHub-Text", Some("Herbst-Update")));
+        assert_eq!(merged[0].published_at.as_deref(), Some("2026-12-22T15:00:00Z"));
+        assert_eq!(merged.len(), 2);
+        // Kein öffentliches GitHub-Repo: Es bleibt die Version der Website.
+        assert_eq!(merge_release_notes(Some(note("v0.5.0", "Website-Text")), Vec::new()), [note("v0.5.0", "Website-Text")]);
+        // Spiel nicht auf der Website: GitHub unverändert.
+        assert_eq!(merge_release_notes(None, github.clone()), github);
     }
 
     #[test]

@@ -613,11 +613,27 @@ pub async fn fetch_latest_release(
     .await?
 }
 
-/// Neueste Versionen eines Spiels mit ihren Patchnotizen (Text der GitHub-Releases, mit 10-Minuten-Cache).
-/// Ein Repo ohne öffentliche Releases liefert eine leere Liste.
+/// Neueste Versionen eines Spiels mit ihren Patchnotizen (mit 10-Minuten-Cache), neueste zuerst.
+///
+/// Spiele des Kontosystems kommen von der Website: Oben steht die Version, die die Website gerade ausliefert, mit
+/// den Notizen von dort (dieselbe Quelle wie die Update-Prüfung). Die GitHub-Releases ergänzen den Text, falls die
+/// Website keinen mitliefert, und den Verlauf älterer Versionen; was neuer ist als die Website, fehlt. Alle anderen
+/// Spiele: Text der GitHub-Releases. Ohne Website-Release und ohne öffentliche Releases ist die Liste leer.
 #[tauri::command]
-pub async fn fetch_release_notes(owner: String, name: String) -> Result<Vec<github::ReleaseNote>, String> {
-    off_main_thread(move || github::fetch_release_notes(owner.trim(), name.trim(), true)).await?
+pub async fn fetch_release_notes(auth: State<'_, AuthState>, owner: String, name: String) -> Result<Vec<github::ReleaseNote>, String> {
+    let service = auth.0.clone();
+    off_main_thread(move || {
+        let (owner, name) = (owner.trim(), name.trim());
+        // Website nicht erreichbar, abgemeldet oder (noch) kein Release dort: Dann zählt GitHub allein.
+        let current = game_session::product_for_repo(owner, name)
+            .and_then(|product| crate::server_source::latest_note(&service, product, timeutil::now_ms()).ok());
+        match github::fetch_release_notes(owner, name, true) {
+            Ok(notes) => Ok(github::merge_release_notes(current, notes)),
+            // GitHub gestört: Die Version der Website wird trotzdem gezeigt.
+            Err(err) => current.map(|note| vec![note]).ok_or(err),
+        }
+    })
+    .await?
 }
 
 /// Schaltet die automatischen Updates eines Spiels ein oder aus (Standard: ein).
