@@ -59,6 +59,9 @@
   --text-xl: 28px;
   --text-2xl: 40px;
 
+  /* Höhe des eigenen Titelbalkens; Dialoge und Großansicht beginnen darunter, damit das Fenster bedienbar bleibt. */
+  --titlebar-h: 36px;
+
   /* Bewegung */
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --dur-fast: 120ms;
@@ -736,7 +739,7 @@ button {
 
 .modal {
   position: fixed;
-  inset: 0;
+  inset: var(--titlebar-h) 0 0 0;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -747,7 +750,7 @@ button {
 
 .modal__panel {
   width: min(720px, 100%);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - var(--titlebar-h) - 48px);
   display: flex;
   flex-direction: column;
   background: var(--bg-elev);
@@ -1900,7 +1903,7 @@ button {
 
 .lightbox {
   position: fixed;
-  inset: 0;
+  inset: var(--titlebar-h) 0 0 0;
   z-index: 200;
   display: flex;
   align-items: center;
@@ -1920,7 +1923,7 @@ button {
 
 .lightbox__img {
   max-width: 100%;
-  max-height: calc(100vh - 130px);
+  max-height: calc(100vh - var(--titlebar-h) - 130px);
   object-fit: contain;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow);
@@ -2260,4 +2263,110 @@ button {
 
 .installbox .btn {
   align-self: flex-start;
+}
+
+/* ---------------------------------------------------------------- Rechtsklick-Menü */
+
+.ctxmenu {
+  position: fixed;
+  z-index: 300;
+  min-width: 248px;
+  max-width: 320px;
+  padding: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow), 0 0 0 1px rgba(0, 0, 0, 0.6);
+  font-size: 14px;
+  color: var(--text-body);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: ctxmenu-in var(--dur-fast) var(--ease);
+}
+
+.ctxmenu:focus,
+.ctxmenu:focus-visible {
+  outline: none;
+}
+
+@keyframes ctxmenu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.ctxmenu__title {
+  padding: 6px 10px 8px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+
+.ctxmenu__separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.ctxmenu__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.ctxmenu__icon {
+  flex: 0 0 18px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.ctxmenu__icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ctxmenu__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 20px;
+}
+
+.ctxmenu__reason {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.ctxmenu__item--active {
+  background: rgba(225, 199, 127, 0.12);
+  color: var(--text);
+}
+
+.ctxmenu__item--danger .ctxmenu__icon {
+  color: var(--danger);
+}
+
+.ctxmenu__item--danger.ctxmenu__item--active {
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+}
+
+.ctxmenu__item[aria-disabled='true'] .ctxmenu__label,
+.ctxmenu__item[aria-disabled='true'] .ctxmenu__icon {
+  opacity: 0.45;
 }

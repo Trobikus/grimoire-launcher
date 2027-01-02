@@ -1,0 +1,107 @@
+/* Eigener Titelbalken und das Gerüst darum. Nutzt die Design-Tokens aus App.css. */
+
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.shell__body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.titlebar {
+  flex: 0 0 var(--titlebar-h);
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: stretch;
+  background: linear-gradient(180deg, #14120e, var(--bg));
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-body);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.titlebar__drag {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  cursor: default;
+}
+
+.titlebar__mark {
+  display: block;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.titlebar__title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.titlebar__controls {
+  flex: 0 0 auto;
+  display: flex;
+}
+
+.titlebar__btn {
+  width: 46px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-body);
+  cursor: default;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.titlebar__btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.titlebar__btn:hover {
+  background: rgba(225, 199, 127, 0.12);
+  color: var(--accent);
+}
+
+.titlebar__btn:active {
+  background: rgba(225, 199, 127, 0.2);
+}
+
+.titlebar__btn--close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.titlebar__btn--close:active {
+  background: #a32417;
+  color: #fff;
+}
+
+/* Fenster nicht im Vordergrund: Titel und Knöpfe treten zurück (wie bei Systemfenstern). */
+.titlebar--inactive .titlebar__title,
+.titlebar--inactive .titlebar__btn:not(:hover) {
+  color: var(--muted);
+}
+
+.titlebar--inactive .titlebar__mark {
+  opacity: 0.6;
+}

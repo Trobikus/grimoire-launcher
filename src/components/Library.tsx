@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent } from 'react';
 import type { Game, RunningSession } from '../types';
 import { formatPlaytime, formatRelativeDay } from '../format';
 import { isNewerVersion } from '../version';
@@ -14,6 +14,10 @@ interface LibraryProps {
   onOpen: (id: string) => void;
   onPlay: (id: string) => void;
   onAdd: () => void;
+  /** Rechtsklick (oder Menütaste) auf eine Spielkarte oder auf „Weiterspielen“. */
+  onMenu: (id: string, event: MouseEvent<HTMLElement>) => void;
+  /** Spiel, das gerade gebeten wurde, sich zu schließen (null = keines). */
+  stoppingId: string | null;
 }
 
 type Sort = 'recent' | 'title' | 'playtime';
@@ -34,7 +38,7 @@ const FILTER_LABELS: Record<Filter, string> = {
 const lastPlayed = (g: Game) => (g.stats.lastPlayedAt ? Date.parse(g.stats.lastPlayedAt) : 0);
 const isInstalled = (g: Game) => (g.repo ? Boolean(g.install) : Boolean(g.exePath));
 
-export function Library({ games, running, latestTags, onOpen, onPlay, onAdd }: LibraryProps) {
+export function Library({ games, running, latestTags, onOpen, onPlay, onAdd, onMenu, stoppingId }: LibraryProps) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort>('recent');
   const [filter, setFilter] = useState<Filter>('all');
@@ -95,7 +99,7 @@ export function Library({ games, running, latestTags, onOpen, onPlay, onAdd }: L
       ) : (
         <>
           {hero && !filtering && (
-            <div className="hero">
+            <div className="hero" onContextMenu={(event) => onMenu(hero.id, event)}>
               <Cover game={hero} className="hero__cover" />
               <div className="hero__body">
                 <div className="hero__eyebrow">Weiterspielen</div>
@@ -106,7 +110,7 @@ export function Library({ games, running, latestTags, onOpen, onPlay, onAdd }: L
                 <div className="hero__actions">
                   {gameIsRunning(running, hero.id) ? (
                     <span className="app__live">
-                      <span className="pulse" /> Läuft gerade
+                      <span className="pulse" /> {stoppingId === hero.id ? 'Wird beendet…' : 'Läuft gerade'}
                     </span>
                   ) : (
                     <button type="button" className="btn btn--primary" onClick={() => onPlay(hero.id)}>
@@ -176,7 +180,15 @@ export function Library({ games, running, latestTags, onOpen, onPlay, onAdd }: L
           ) : (
             <div className="grid">
               {visible.map((game) => (
-                <GameCard key={game.id} game={game} running={gameIsRunning(running, game.id)} latestTag={latestTags[game.id] ?? null} onOpen={onOpen} />
+                <GameCard
+                  key={game.id}
+                  game={game}
+                  running={gameIsRunning(running, game.id)}
+                  latestTag={latestTags[game.id] ?? null}
+                  stopping={stoppingId === game.id}
+                  onOpen={onOpen}
+                  onMenu={onMenu}
+                />
               ))}
             </div>
           )}

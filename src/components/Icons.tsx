@@ -137,6 +137,22 @@ export const RemoveIcon = (p: SVGProps<SVGSVGElement>) => (
   </Icon>
 );
 
+/** Details: Kreis mit „i“. */
+export const InfoIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 11v5.5M12 7.8v.2" />
+  </Icon>
+);
+
+/** Bearbeiten: Stift. */
+export const EditIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M4.5 19.5l.9-4L15.8 5.1a1.6 1.6 0 0 1 2.3 0l.8.8a1.6 1.6 0 0 1 0 2.3L8.5 18.6l-4 .9Z" />
+    <path d="M14 7l3 3" />
+  </Icon>
+);
+
 /** Spiel beenden: Quadrat. */
 export const StopIcon = (p: SVGProps<SVGSVGElement>) => (
   <Icon {...p}>
