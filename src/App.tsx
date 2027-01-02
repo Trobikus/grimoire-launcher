@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
-import { api, errorMessage } from './api';
+import { api, errorMessage, VERIFY_CANCELLED } from './api';
+import type { VerifyView } from './verify';
 import type { CatalogEntry, DownloadItem, Game, GameInput, GamePatch, RunningSession } from './types';
 import { formatPlaytime, formatSpeed } from './format';
 import { isActive, isBusy, percentOf, stateLabel } from './downloads';
@@ -32,6 +33,10 @@ function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Kurze Bestätigung einer gelungenen Aktion (z. B. „… wurde deinstalliert“). */
+  const [notice, setNotice] = useState<string | null>(null);
+  /** „Dateien prüfen“: laufende Prüfung oder ihr Ergebnis (höchstens eine gleichzeitig). */
+  const [verify, setVerify] = useState<VerifyView | null>(null);
   const [loaded, setLoaded] = useState(false);
   /** Download-Liste (Warteschlange) mit Fortschritt je Spiel; kommt vollständig vom Backend. */
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
@@ -53,6 +58,12 @@ function App() {
     const t = window.setTimeout(() => setError(null), 12000);
     return () => window.clearTimeout(t);
   }, [error]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   const refresh = useCallback(async () => {
     const [list, session] = await Promise.all([api.listGames(), api.getTracking()]);
@@ -104,9 +115,19 @@ function App() {
         // Neuinstallation: Version direkt übernehmen.
         setLatestTags((prev) => ({ ...prev, [result.gameId]: tag }));
         const isUpdate = lastSeenRef.current[result.gameId]?.isUpdate ?? false;
-        setCompleted((prev) => [{ gameId: result.gameId, tag, isUpdate }, ...prev.filter((c) => c.gameId !== result.gameId)]);
+        const isRepair = lastSeenRef.current[result.gameId]?.isRepair ?? false;
+        setCompleted((prev) => [{ gameId: result.gameId, tag, isUpdate, isRepair }, ...prev.filter((c) => c.gameId !== result.gameId)]);
+        // Die Spieldateien sind neu: Ein altes Prüfergebnis gilt nicht mehr.
+        setVerify((prev) => (prev && prev.gameId === result.gameId && prev.phase !== 'running' ? null : prev));
       }
       api.listGames().then(setGames).catch((err) => setError(errorMessage(err)));
+    }).then((un) => {
+      if (disposed) un();
+      else unlisteners.push(un);
+    });
+
+    api.onVerifyProgress((progress) => {
+      setVerify((prev) => (prev && prev.phase === 'running' && prev.gameId === progress.gameId ? { ...prev, progress } : prev));
     }).then((un) => {
       if (disposed) un();
       else unlisteners.push(un);
@@ -224,11 +245,63 @@ function App() {
     }
   };
 
+  // Fehler dieser drei Aktionen zeigt die Rückfrage in der Spielansicht selbst an (sie bleibt dafür offen).
   const handleRemove = async () => {
     if (!selected) return;
+    const { id, title } = selected;
+    await api.removeGame(id);
+    setSelectedId(null);
+    setCompleted((prev) => prev.filter((c) => c.gameId !== id));
+    setVerify((prev) => (prev?.gameId === id ? null : prev));
+    setNotice(`${title} wurde aus der Bibliothek entfernt.`);
+  };
+
+  const handleUninstall = async () => {
+    if (!selected) return;
+    const { id, title } = selected;
+    const result = await api.uninstallGame(id);
+    setCompleted((prev) => prev.filter((c) => c.gameId !== id));
+    setVerify((prev) => (prev?.gameId === id ? null : prev));
+    setGames(await api.listGames());
+    if (result.leftover) {
+      setError(
+        `${title} wurde deinstalliert, aber einige Dateien ließen sich nicht löschen (${result.leftover}). Der Launcher räumt sie beim nächsten Start weg.`,
+      );
+    } else {
+      setNotice(`${title} wurde deinstalliert. Spielzeit und Verlauf bleiben erhalten.`);
+    }
+  };
+
+  const handleStop = async (force: boolean) => {
+    if (!selected) return;
+    await api.stopGame(selected.id, force);
+  };
+
+  const handleVerify = async (id: string) => {
+    setVerify({ gameId: id, phase: 'running', progress: null, cancelling: false });
     try {
-      await api.removeGame(selected.id);
-      setSelectedId(null);
+      const report = await api.verifyGame(id);
+      setVerify({ gameId: id, phase: 'done', report });
+    } catch (err) {
+      const message = errorMessage(err);
+      // Selbst abgebrochen (oder von einer startenden Installation beendet): kein Fehler.
+      setVerify(message === VERIFY_CANCELLED ? null : { gameId: id, phase: 'error', message });
+    }
+  };
+
+  const handleCancelVerify = async (id: string) => {
+    setVerify((prev) => (prev && prev.phase === 'running' && prev.gameId === id ? { ...prev, cancelling: true } : prev));
+    try {
+      await api.cancelVerify(id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const handleRepair = async (id: string) => {
+    try {
+      await api.repairGame(id);
+      setVerify((prev) => (prev?.gameId === id ? null : prev));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -407,10 +480,18 @@ function App() {
             </button>
           )}
           {runningGame ? (
-            <span className="app__live">
+            <button
+              type="button"
+              className="app__live app__live--link"
+              onClick={() => {
+                setTab('library');
+                setSelectedId(runningGame.id);
+              }}
+              title="Zum laufenden Spiel (dort lässt es sich beenden)"
+            >
               <span className="pulse" />
               {runningGame.title} läuft
-            </span>
+            </button>
           ) : games.length > 0 ? (
             <span className="app__summary">
               {games.length} {games.length === 1 ? 'Spiel' : 'Spiele'} · {formatPlaytime(totalSeconds)}
@@ -426,6 +507,15 @@ function App() {
         <div className="alert alert--toast" role="alert">
           {error}
           <button type="button" className="alert__close" onClick={() => setError(null)} aria-label="Meldung schließen">
+            ×
+          </button>
+        </div>
+      )}
+
+      {notice && !error && (
+        <div className="alert alert--toast alert--ok" role="status">
+          {notice}
+          <button type="button" className="alert__close" onClick={() => setNotice(null)} aria-label="Meldung schließen">
             ×
           </button>
         </div>
@@ -473,9 +563,18 @@ function App() {
           />
         ) : selected ? (
           <GameDetail
+            key={selected.id}
             game={selected}
             running={tracking}
             download={downloadOf(selected.id)}
+            verify={verify?.gameId === selected.id ? verify : null}
+            verifyBusyElsewhere={Boolean(verify && verify.phase === 'running' && verify.gameId !== selected.id)}
+            onUninstall={handleUninstall}
+            onStop={handleStop}
+            onVerify={() => void handleVerify(selected.id)}
+            onCancelVerify={() => void handleCancelVerify(selected.id)}
+            onDismissVerify={() => setVerify(null)}
+            onRepair={() => void handleRepair(selected.id)}
             onOpenDownloads={() => {
               setTab('downloads');
               setSelectedId(null);

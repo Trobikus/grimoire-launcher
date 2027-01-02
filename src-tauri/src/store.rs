@@ -338,6 +338,47 @@ impl Store {
         }
     }
 
+    /// Datenverzeichnis des Launchers (enthält `games/`, `downloads/`, `manifests/`).
+    pub fn data_dir(&self) -> PathBuf {
+        self.games_dir.parent().unwrap_or(&self.games_dir).to_path_buf()
+    }
+
+    /// Ordner der bestehenden Installation eines Spiels – nur, wenn er genau `<id>` heißt, damit beim
+    /// Deinstallieren nie versehentlich ein fremder Ordner verschwindet.
+    pub fn uninstall_target(&self, game_id: &str) -> Result<PathBuf, String> {
+        let game = self.game(game_id).ok_or_else(|| format!("Unbekanntes Spiel: {game_id}"))?;
+        let install = game.install.as_ref().ok_or("Dieses Spiel ist nicht installiert.")?;
+        let dir = match &install.dir {
+            Some(dir) => PathBuf::from(dir),
+            None => self.install_dir(game_id),
+        };
+        if dir.file_name().and_then(|n| n.to_str()) != Some(game_id) {
+            return Err(format!(
+                "Der Installationsordner „{}“ gehört nicht eindeutig zu diesem Spiel und wird deshalb nicht gelöscht.",
+                dir.display()
+            ));
+        }
+        Ok(dir)
+    }
+
+    /// Trägt ein Spiel als „nicht installiert“ ein. Eintrag, Spielzeit, Sitzungsverlauf und Deckbild bleiben.
+    /// Scheitert das Speichern, bleibt auch der Stand im Arbeitsspeicher unverändert.
+    pub fn mark_uninstalled(&mut self, game_id: &str) -> Result<Game, String> {
+        let game = self.game_mut(game_id).ok_or_else(|| format!("Unbekanntes Spiel: {game_id}"))?;
+        let previous = game.clone();
+        game.install = None;
+        game.exe_path = String::new();
+        game.working_dir = String::new();
+        let updated = game.clone();
+        if let Err(err) = self.save() {
+            if let Some(game) = self.game_mut(game_id) {
+                *game = previous;
+            }
+            return Err(format!("Bibliothek konnte nicht gespeichert werden: {err}"));
+        }
+        Ok(updated)
+    }
+
     /// Löscht das Installationsverzeichnis eines Spiels (beim Entfernen aus der Bibliothek).
     /// `recorded` ist der gespeicherte Installationsort; gelöscht wird nur ein Ordner,
     /// der genau `<id>` heißt, damit nie versehentlich ein fremder Ordner verschwindet.
@@ -909,6 +950,47 @@ mod tests {
         let elsewhere = dir.join("woanders").join(&game.id);
         store.game_mut(&game.id).unwrap().install.as_mut().unwrap().dir = Some(elsewhere.to_string_lossy().to_string());
         assert_eq!(store.install_dir_for(&game.id, Some(&root)), elsewhere);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn uninstall_keeps_entry_playtime_history_and_cover() {
+        let (mut store, dir) = temp_store("uninstall");
+        let game = store.add_game(input("Spiel", "C:\\spiel.exe"), 1).expect("added");
+        let id = game.id.clone();
+        assert!(store.uninstall_target(&id).unwrap_err().contains("nicht installiert"));
+        assert!(store.uninstall_target("unbekannt").is_err());
+
+        store
+            .record_session(&FinishedSession { game_id: id.clone(), start: "2024-01-02T10:00:00.000Z".into(), end: "2024-01-02T10:30:00.000Z".into(), seconds: 1800 })
+            .unwrap();
+        {
+            let game = store.game_mut(&id).unwrap();
+            game.cover_path = Some("cover.png".into());
+            game.install = Some(InstallInfo { tag: "v1".into(), asset_name: "a.zip".into(), installed_at: String::new(), dir: None });
+        }
+        // Ohne gespeicherten Ort gilt der Standardordner; ein Ordner mit fremdem Namen wird nie freigegeben.
+        assert_eq!(store.uninstall_target(&id).unwrap(), store.install_dir(&id));
+        store.game_mut(&id).unwrap().install.as_mut().unwrap().dir = Some(dir.join("wichtige-dateien").to_string_lossy().to_string());
+        assert!(store.uninstall_target(&id).unwrap_err().contains("nicht gelöscht"));
+        let elsewhere = dir.join("woanders").join(&id);
+        store.game_mut(&id).unwrap().install.as_mut().unwrap().dir = Some(elsewhere.to_string_lossy().to_string());
+        assert_eq!(store.uninstall_target(&id).unwrap(), elsewhere);
+
+        let after = store.mark_uninstalled(&id).unwrap();
+        assert!(after.install.is_none() && after.exe_path.is_empty() && after.working_dir.is_empty());
+        assert!(store.mark_uninstalled("unbekannt").is_err());
+
+        // Auch nach einem Neustart: Eintrag, Spielzeit, Verlauf und Deckbild sind noch da.
+        let reopened = Store::open(&dir).unwrap();
+        let game = reopened.game(&id).expect("Eintrag bleibt in der Bibliothek");
+        assert!(game.install.is_none());
+        assert_eq!((game.stats.total_seconds, game.stats.sessions, game.history.len()), (1800, 1, 1));
+        assert_eq!(game.stats.last_played_at.as_deref(), Some("2024-01-02T10:00:00.000Z"));
+        assert_eq!(game.cover_path.as_deref(), Some("cover.png"));
+        // Eine spätere Neuinstallation folgt wieder dem eingestellten Ordner.
+        assert_eq!(reopened.install_dir_for(&id, Some(&dir.join("neu"))), dir.join("neu").join(&id));
+        assert_eq!(reopened.data_dir(), dir);
         cleanup(&dir);
     }
 

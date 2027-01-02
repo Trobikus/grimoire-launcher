@@ -41,3 +41,13 @@ Stand 2027-01-01. Installationen laufen über eine Warteschlange; es lädt immer
 - **Neustart:** Die Liste steht in `downloads.json`. Nach einem Neustart sind alle Einträge pausiert und laden erst auf Knopfdruck weiter.
 - **Läuft das Spiel,** wenn sein Update installiert werden soll, scheitert der Eintrag mit Hinweis; der fertige Download bleibt liegen und „Erneut versuchen“ installiert ihn ohne neues Laden.
 - Keine Daten seit 60 Sekunden gelten als Abbruch (fortsetzbar), statt wie früher bis zu sechs Stunden zu warten.
+
+## Deinstallieren, Dateien prüfen, Reparieren, Spiel beenden
+
+Stand 2027-01-02.
+
+- **Deinstallieren (`uninstall_game`):** löscht nur die Spieldateien. Der Eintrag bleibt mit Spielzeit, Sitzungsverlauf und Deckbild als „Nicht installiert“ in der Bibliothek und lässt sich neu installieren. Der Ordner wird zuerst per Umbenennen nach `.grimoire-staging/<id>.….removed` beiseitegelegt (gelingt ganz oder gar nicht; hält ein Programm noch Dateien offen, bleibt die Installation unverändert), dann wird die Bibliothek gespeichert, dann gelöscht. Reste räumt `recover_interrupted` beim nächsten Start weg. Gelöscht wird nur ein Ordner, der genau `<spiel-id>` heißt. „Aus Bibliothek entfernen“ (`remove_game`) löscht wie bisher auch Eintrag und Spielzeit.
+- **Prüfliste (`integrity.rs`):** Bei jeder Installation hält der Launcher Größe und SHA-256 jeder Datei fest, in `<daten>/manifests/<spiel-id>.json` (außerhalb des Spielordners). Sie entsteht vor dem Eintrag in die Bibliothek, also bevor das Spiel gestartet werden kann.
+- **Dateien prüfen (`verify_game`, `cancel_verify`):** vergleicht den Spielordner mit der Prüfliste; Fortschritt als `verify:progress`. Es läuft höchstens eine Prüfung, nicht während das Spiel läuft. Zusätzliche Dateien (Spielstände, Protokolle) sind kein Fehler. Installationen aus Launcher-Versionen vor dieser Funktion haben keine Prüfliste: Dann wird nur die Startdatei geprüft und eine Neuinstallation angeboten.
+- **Reparieren (`repair_game`):** stellt das Spiel als „Reparatur“ in die Download-Warteschlange. Das signierte Paket wird neu geladen und die Installation vollständig ersetzt (dieselben Prüfungen wie bei jeder Installation; gibt es eine neuere Version, wird diese installiert). Es werden nicht einzelne Dateien nachgeladen.
+- **Spiel beenden (`stop_game`):** bittet das Spiel zuerst, sich zu schließen (Windows: `taskkill` ohne `/F`, Unix: SIGTERM). Reagiert es nach 8 Sekunden nicht, bietet die Oberfläche „Beenden erzwingen“ mit Rückfrage an (`force: true`; Windows: `taskkill /T /F`, Unix: SIGKILL). Vor beidem wird geprüft, dass die PID noch dem gestarteten Spiel gehört. Die Spielzeit der Sitzung wird in beiden Fällen gezählt.

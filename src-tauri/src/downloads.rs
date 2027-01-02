@@ -177,6 +177,8 @@ pub struct DownloadItem {
     pub error: Option<String>,
     /// Aktualisierung eines installierten Spiels (sonst Erstinstallation).
     pub is_update: bool,
+    /// Reparatur: Die installierte Fassung wird neu geladen und ersetzt (nach „Dateien prüfen“).
+    pub is_repair: bool,
 }
 
 /// Ergebnis einer Installation (Erfolg oder Fehler mit Meldung), als `install:finished`-Event.
@@ -195,6 +197,8 @@ struct Persisted {
     game_id: String,
     #[serde(default)]
     is_update: bool,
+    #[serde(default)]
+    is_repair: bool,
     #[serde(default)]
     tag: Option<String>,
     #[serde(default)]
@@ -222,6 +226,7 @@ impl Entry {
                 tag: None,
                 error: None,
                 is_update,
+                is_repair: false,
             },
             signal: Arc::new(AtomicU8::new(Signal::Run as u8)),
             samples: VecDeque::new(),
@@ -312,6 +317,7 @@ impl DownloadManager {
             }
             // Nach einem Neustart lädt nichts von selbst weiter: Der Nutzer setzt bewusst fort.
             let mut entry = Entry::new(p.game_id.clone(), DownloadState::Paused, p.is_update);
+            entry.item.is_repair = p.is_repair;
             entry.item.tag = p.tag;
             match progress(&downloads_root.join(&p.game_id)) {
                 Some((downloaded, total)) => {
@@ -378,6 +384,7 @@ impl DownloadManager {
             .map(|e| Persisted {
                 game_id: e.item.game_id.clone(),
                 is_update: e.item.is_update,
+                is_repair: e.item.is_repair,
                 tag: e.item.tag.clone(),
                 downloaded: e.item.downloaded,
                 total: e.item.total,
@@ -401,18 +408,33 @@ impl DownloadManager {
 
     /// Stellt ein Spiel in die Warteschlange. Ein pausierter oder gescheiterter Eintrag wird fortgesetzt.
     pub fn enqueue(self: &Arc<Self>, game_id: &str, is_update: bool) -> Result<(), String> {
+        self.enqueue_as(game_id, is_update, false)
+    }
+
+    /// Stellt die Reparatur eines installierten Spiels in die Warteschlange (lädt das Paket neu und ersetzt die
+    /// Installation). Ein pausierter oder gescheiterter Eintrag wird fortgesetzt und gilt fortan als Reparatur.
+    pub fn enqueue_repair(self: &Arc<Self>, game_id: &str) -> Result<(), String> {
+        self.enqueue_as(game_id, true, true)
+    }
+
+    fn enqueue_as(self: &Arc<Self>, game_id: &str, is_update: bool, is_repair: bool) -> Result<(), String> {
         let mut guard = self.lock();
         let running = guard.is_running(game_id);
         match guard.entry(game_id) {
             Some(entry) => match entry.item.state {
                 DownloadState::Paused | DownloadState::Failed => {
+                    entry.item.is_repair |= is_repair;
                     drop(guard);
                     return self.resume(game_id);
                 }
                 _ if running => return Err("Dieses Spiel wird bereits heruntergeladen.".into()),
                 _ => return Err("Dieses Spiel steht bereits in der Download-Warteschlange.".into()),
             },
-            None => guard.entries.push(Entry::new(game_id.to_string(), DownloadState::Queued, is_update)),
+            None => {
+                let mut entry = Entry::new(game_id.to_string(), DownloadState::Queued, is_update);
+                entry.item.is_repair = is_repair;
+                guard.entries.push(entry);
+            }
         }
         self.publish(guard);
         self.kick();
@@ -1082,6 +1104,31 @@ mod tests {
         assert!(rig.manager.remove_idle("b"));
         assert!(rig.manager.remove_idle("nie-da-gewesen"));
         assert_eq!(rig.order(), ["a"]);
+    }
+
+    #[test]
+    fn a_repair_is_marked_in_the_list_and_survives_a_restart() {
+        let dir = temp_dir("repair");
+        {
+            let rig = rig_in(dir.clone());
+            // Ein gescheitertes Update, das als Reparatur neu angestoßen wird, gilt fortan als Reparatur.
+            rig.manager.enqueue("a", true).unwrap();
+            assert_eq!(rig.next_started(), "a");
+            assert!(!rig.manager.snapshot()[0].is_repair);
+            rig.steps.send(Step::Finish(Err(Stop::Failed("Netz weg".into())))).unwrap();
+            rig.wait_state("a", Some(DownloadState::Failed));
+            rig.manager.enqueue_repair("a").unwrap();
+            assert_eq!(rig.next_started(), "a");
+            // Eine neue Reparatur steht dahinter in der Warteschlange.
+            rig.manager.enqueue_repair("b").unwrap();
+            let items = rig.manager.snapshot();
+            assert!(items.iter().all(|i| i.is_repair && i.is_update), "{items:?}");
+            assert!(rig.manager.enqueue_repair("b").unwrap_err().contains("Warteschlange"));
+            std::mem::forget(rig);
+        }
+        let reopened = DownloadManager::open(&dir, |_| true, |_| None);
+        assert!(reopened.snapshot().iter().all(|i| i.is_repair), "die Kennzeichnung steht in downloads.json");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -105,3 +105,41 @@ export const UpIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M12 19V6M6.5 11.5 12 6l5.5 5.5" />
   </Icon>
 );
+
+/** Ordner. */
+export const FolderIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Z" />
+  </Icon>
+);
+
+/** Dateien prüfen: Schild mit Haken. */
+export const ShieldCheckIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M12 3.5 5 6v5.5c0 4.2 2.8 7.4 7 9 4.2-1.6 7-4.8 7-9V6l-7-2.5Z" />
+    <path d="m9 12 2.2 2.2L15.2 10" />
+  </Icon>
+);
+
+/** Deinstallieren: Papierkorb. */
+export const TrashIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l.8 12a1 1 0 0 0 1 1h7.4a1 1 0 0 0 1-1l.8-12" />
+    <path d="M10 11v5.5M14 11v5.5" />
+  </Icon>
+);
+
+/** Aus der Bibliothek entfernen: Buch mit Minus. */
+export const RemoveIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M6 4.5h10.5a1.5 1.5 0 0 1 1.5 1.5v13.5H7.5A1.5 1.5 0 0 1 6 18V4.5Z" />
+    <path d="M9.5 11.5h5" />
+  </Icon>
+);
+
+/** Spiel beenden: Quadrat. */
+export const StopIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <rect x="5" y="5" width="14" height="14" rx="2" />
+  </Icon>
+);

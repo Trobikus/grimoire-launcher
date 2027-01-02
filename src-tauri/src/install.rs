@@ -71,11 +71,12 @@ pub fn run_install(
         .get()
         .install_dir
         .map(PathBuf::from);
-    let (download_dir, install_dir) = {
+    let (download_dir, install_dir, data_dir) = {
         let st = crate::commands::lock(state);
         (
             download_dir(&st.store.games_dir, game_id),
             st.store.install_dir_for(game_id, custom_root.as_deref()),
+            st.store.data_dir(),
         )
     };
 
@@ -127,11 +128,21 @@ pub fn run_install(
     // Transaktionale Installation: Staging → Validierung → Austausch → Library speichern.
     // Bei jedem Fehler bleibt die vorherige Installation (und der Library-Eintrag) unverändert.
     hooks.phase(Phase::Installing);
+    // Eine laufende „Dateien prüfen“-Prüfung hält Dateien des Spielordners offen: abbrechen, bevor er ersetzt wird.
+    if !app
+        .state::<crate::integrity::VerifyState>()
+        .0
+        .cancel_and_wait(game_id, Duration::from_secs(10))
+    {
+        return Err("Die laufende Dateiprüfung ließ sich nicht beenden. Bitte versuche es gleich noch einmal – der Download ist bereits fertig.".into());
+    }
     let limits = ArchiveLimits::default();
     let installed_at = crate::timeutil::format_iso(crate::timeutil::now_ms());
     let dir_string = install_dir.to_string_lossy().to_string();
     let tag = release_tag.clone();
     let asset_name = asset.name.clone();
+    // Prüfliste für „Dateien prüfen“: Größe und SHA-256 jeder Datei der frischen Installation.
+    let mut file_entries: Option<Vec<crate::integrity::FileEntry>> = None;
     let result = install_transaction(
         &downloaded,
         &asset.name,
@@ -139,6 +150,15 @@ pub fn run_install(
         &limits,
         &|| hooks.signal() == Signal::Cancel,
         |exe_path| {
+            // Vor dem Eintrag in die Bibliothek und ohne deren Sperre (das Lesen großer Spiele dauert): Noch kann
+            // niemand das Spiel starten und Dateien verändern.
+            match crate::integrity::build_entries(&install_dir, &|| hooks.signal() == Signal::Cancel) {
+                Ok(entries) => file_entries = Some(entries),
+                Err(crate::integrity::Interrupted::Cancelled) => return Err("Installation abgebrochen.".into()),
+                Err(crate::integrity::Interrupted::Failed(message)) => {
+                    eprintln!("[install] {game_id}: Prüfliste konnte nicht erstellt werden: {message}");
+                }
+            }
             let mut st = crate::commands::lock(state);
             let game = st
                 .store
@@ -172,6 +192,15 @@ pub fn run_install(
     match result {
         Ok(_) => {
             let _ = fs::remove_dir_all(&download_dir);
+            // Die Prüfliste gehört zu genau dieser Installation; eine ältere darf nie liegen bleiben.
+            let saved = file_entries.ok_or_else(|| "keine Dateiliste".to_string()).and_then(|entries| {
+                let manifest = crate::integrity::FileManifest::new(&release_tag, &installed_at, entries);
+                crate::integrity::save_manifest(&data_dir, game_id, &manifest)
+            });
+            if let Err(err) = saved {
+                eprintln!("[install] {game_id}: ohne Prüfliste installiert ({err}); „Dateien prüfen“ ist bis zur nächsten Installation eingeschränkt.");
+                crate::integrity::delete_manifest(&data_dir, game_id);
+            }
             let _ = app.emit(crate::commands::EVENT_LIBRARY_CHANGED, ());
             Ok(release_tag)
         }
@@ -1001,6 +1030,71 @@ where
     Ok(exe_final)
 }
 
+/// Endung des Ordners, in den eine Installation beim Deinstallieren zuerst verschoben wird.
+const REMOVED_SUFFIX: &str = ".removed";
+
+/// Ergebnis von [`remove_installation`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Der Ordner ist vollständig gelöscht (oder war schon nicht mehr da).
+    Done,
+    /// Das Spiel ist deinstalliert, aber Reste ließen sich nicht löschen; sie liegen in diesem Ordner und werden
+    /// beim nächsten Start des Launchers erneut gelöscht.
+    Leftover(PathBuf),
+}
+
+/// Verschiebt die Installation aus dem Weg (erster Schritt des Deinstallierens). Das Umbenennen gelingt nur ganz
+/// oder gar nicht: Hält noch ein Programm Dateien offen, bleibt die Installation unverändert und spielbar.
+/// Liefert den Ablageort (`None`, wenn es den Ordner nicht mehr gibt); [`restore_installation`] macht den Schritt
+/// rückgängig, [`purge_removed`] löscht endgültig.
+pub fn set_installation_aside(install_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if !install_dir.exists() {
+        return Ok(None);
+    }
+    let parent = install_dir.parent().ok_or("Ungültiger Installationsordner.")?;
+    let dir_name = install_dir.file_name().and_then(|n| n.to_str()).ok_or("Ungültiger Installationsordner.")?;
+    let root = parent.join(STAGING_DIR);
+    fs::create_dir_all(&root).map_err(|e| io_message("Das Spiel konnte nicht deinstalliert werden", &e))?;
+    let aside = root.join(format!("{dir_name}.{}-{}{REMOVED_SUFFIX}", std::process::id(), crate::timeutil::now_ms()));
+    if let Err(e) = fault("aside").map_err(std::io::Error::other).and_then(|_| rename_retry(install_dir, &aside)) {
+        let _ = fs::remove_dir(&root); // nur, wenn leer
+        return Err(io_message("Die Spieldateien konnten nicht entfernt werden (die Installation bleibt unverändert)", &e));
+    }
+    Ok(Some(aside))
+}
+
+/// Macht [`set_installation_aside`] rückgängig.
+pub fn restore_installation(aside: &Path, install_dir: &Path) -> bool {
+    let restored = rename_retry(aside, install_dir).is_ok();
+    if let Some(root) = aside.parent() {
+        let _ = fs::remove_dir(root);
+    }
+    restored
+}
+
+/// Löscht eine beiseitegelegte Installation endgültig.
+pub fn purge_removed(aside: &Path) -> Removal {
+    let mut result = fs::remove_dir_all(aside);
+    // Windows: Virenscanner/Explorer halten einzelne Dateien manchmal kurz offen.
+    for _ in 0..3 {
+        if result.is_ok() || !aside.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        result = fs::remove_dir_all(aside);
+    }
+    if aside.exists() {
+        if let Err(err) = result {
+            eprintln!("[install] Reste der Deinstallation bleiben liegen ({}): {err}", aside.display());
+        }
+        return Removal::Leftover(aside.to_path_buf());
+    }
+    if let Some(root) = aside.parent() {
+        let _ = fs::remove_dir(root); // nur, wenn leer
+    }
+    Removal::Done
+}
+
 /// Räumt nach einem Absturz auf: stellt unterbrochene Austausche zurück und löscht Reste.
 /// Nur beim Start aufrufen (solange keine Installation läuft). `parent` ist der Ordner,
 /// der `.grimoire-staging` enthält (z. B. `games/`).
@@ -1060,7 +1154,7 @@ pub fn recover_interrupted(parent: &Path) {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
-        if path.is_dir() && (n.ends_with(".new") || n.ends_with(".failed")) {
+        if path.is_dir() && (n.ends_with(".new") || n.ends_with(".failed") || n.ends_with(REMOVED_SUFFIX)) {
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -1430,6 +1524,92 @@ mod tests {
         };
         write_journal(&stage_root.join("nebelburg.x.txn.json"), &journal).unwrap();
         recover_interrupted(&games);
+        assert_v1_intact(&target);
+        no_leftovers(&target);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_moves_the_folder_aside_and_deletes_it_completely() {
+        let (root, target) = installed_v1();
+        fs::write(target.join("spielstand.sav"), b"x").unwrap();
+        let aside = set_installation_aside(&target).unwrap().expect("Ordner war da");
+        assert!(!target.exists(), "die Installation ist sofort weg");
+        assert!(aside.join("Nebelburg/Nebelburg.exe").is_file());
+        assert_eq!(purge_removed(&aside), Removal::Done);
+        assert!(!aside.exists());
+        no_leftovers(&target);
+        // Ein zweites Mal (Ordner schon weg) ist kein Fehler.
+        assert_eq!(set_installation_aside(&target), Ok(None));
+        no_leftovers(&target);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_can_be_undone_when_the_library_cannot_be_saved() {
+        let (root, target) = installed_v1();
+        let aside = set_installation_aside(&target).unwrap().unwrap();
+        assert!(restore_installation(&aside, &target));
+        assert_v1_intact(&target);
+        no_leftovers(&target);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locked_files_leave_the_installation_untouched() {
+        let (root, target) = installed_v1();
+        set_fault(Some("aside"));
+        let err = set_installation_aside(&target).unwrap_err();
+        set_fault(None);
+        assert!(err.contains("bleibt unverändert"), "{err}");
+        assert_v1_intact(&target);
+        no_leftovers(&target);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn leftovers_of_an_uninstall_are_removed_on_the_next_start() {
+        let (root, target) = installed_v1();
+        let aside = set_installation_aside(&target).unwrap().unwrap();
+        // Der Launcher wurde beendet, bevor der Ordner gelöscht war.
+        assert!(aside.exists());
+        recover_interrupted(target.parent().unwrap());
+        assert!(!aside.exists());
+        no_leftovers(&target);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// „Dateien prüfen“ und „Reparieren“ über den ganzen Weg: Prüfliste bei der Installation, Schaden wird
+    /// gefunden, die Neuinstallation desselben Pakets stellt alles wieder her.
+    #[test]
+    fn verify_finds_damage_and_reinstalling_the_same_version_repairs_it() {
+        use crate::integrity::{FileManifest, VerifyStatus, build_entries, verify};
+        let (root, target) = sandbox("repair");
+        let zip = game_zip(&root, "1.0.0");
+        let install_with_manifest = || {
+            let mut entries = None;
+            install(&zip, &target, |_| {
+                entries = Some(build_entries(&target, &no_cancel).map_err(|_| "Prüfliste".to_string())?);
+                Ok(())
+            })
+            .unwrap();
+            FileManifest::new("1.0.0", "x", entries.unwrap())
+        };
+        let check = |manifest: &FileManifest| verify("nebelburg", &target, manifest, &no_cancel, &|_| {}).unwrap();
+
+        let manifest = install_with_manifest();
+        assert_eq!(manifest.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Nebelburg/Nebelburg.exe", "Nebelburg/data/level.bin"]);
+        assert_eq!(check(&manifest).status, VerifyStatus::Ok);
+
+        fs::remove_file(target.join("Nebelburg/data/level.bin")).unwrap();
+        fs::write(target.join("Nebelburg/Nebelburg.exe"), b"exe-kaputt").unwrap();
+        let report = check(&manifest);
+        assert_eq!(report.status, VerifyStatus::Damaged);
+        assert_eq!((report.missing, report.changed), (vec!["Nebelburg/data/level.bin".to_string()], vec!["Nebelburg/Nebelburg.exe".to_string()]));
+
+        let repaired = install_with_manifest();
+        assert_eq!(repaired, manifest, "dasselbe Paket ergibt dieselbe Prüfliste");
+        assert_eq!(check(&repaired).status, VerifyStatus::Ok);
         assert_v1_intact(&target);
         no_leftovers(&target);
         let _ = fs::remove_dir_all(&root);
