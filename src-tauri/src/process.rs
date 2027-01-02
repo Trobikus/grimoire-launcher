@@ -13,6 +13,8 @@ use std::os::windows::process::CommandExt;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Startet ein Spiel unabhängig vom Launcher (eigenes Prozessgruppe, keine
 /// Konsolenverbindung), damit es weiterläuft, wenn der Launcher geschlossen wird.
@@ -184,37 +186,52 @@ mod win {
     }
 }
 
-/// Beendet ein Spiel kontrolliert: zuerst die höfliche Aufforderung (Windows: `taskkill` ohne `/F`,
-/// Unix: SIGTERM). Es wird **nie** hart beendet. Voraussetzung: Die Prozessidentität stimmt noch.
-pub fn request_close(pid: u32, expected_start: Option<u64>) -> Result<(), String> {
+/// Prüft vor jedem Beenden, dass die PID noch dem gestarteten Spiel gehört.
+fn ensure_same_process(pid: u32, expected_start: Option<u64>) -> Result<(), String> {
     match probe(pid, expected_start) {
-        ProcessState::Running => {}
-        ProcessState::Exited => return Err("Das Spiel läuft nicht mehr.".into()),
-        ProcessState::StaleReference => {
-            return Err(
-                "Die gespeicherte Prozessreferenz ist veraltet; das Spiel wird nicht angefasst."
-                    .into(),
-            );
-        }
+        ProcessState::Running => Ok(()),
+        ProcessState::Exited => Err("Das Spiel läuft nicht mehr.".into()),
+        ProcessState::StaleReference => Err("Die gespeicherte Prozessreferenz ist veraltet; das Spiel wird nicht angefasst.".into()),
     }
+}
+
+/// Ruft das Beenden-Werkzeug des Betriebssystems auf (Windows: ohne aufblitzendes Konsolenfenster).
+fn run_kill_tool(program: &str, args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.status()
+}
+
+/// Bittet ein Spiel, sich selbst zu beenden (Windows: `taskkill` ohne `/F`, also „Fenster schließen“;
+/// Unix: SIGTERM). Das Spiel kann dabei noch speichern. Voraussetzung: Die Prozessidentität stimmt noch.
+pub fn request_close(pid: u32, expected_start: Option<u64>) -> Result<(), String> {
+    ensure_same_process(pid, expected_start)?;
+    #[cfg(windows)]
+    let status = run_kill_tool("taskkill", &["/PID", &pid.to_string()]);
     #[cfg(not(windows))]
-    let status = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let status = run_kill_tool("kill", &["-TERM", &pid.to_string()]);
     match status {
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err("Das Spiel hat die Beenden-Anfrage nicht angenommen.".into()),
         Err(e) => Err(format!("Beenden-Anfrage fehlgeschlagen: {e}")),
+    }
+}
+
+/// Beendet ein Spiel sofort und ohne Rückfrage an das Spiel (Windows: `taskkill /T /F` samt Kindprozessen;
+/// Unix: SIGKILL). Nicht Gespeichertes geht verloren – nur auf ausdrücklichen Wunsch des Nutzers, wenn das Spiel
+/// auf [`request_close`] nicht reagiert. Voraussetzung: Die Prozessidentität stimmt noch.
+pub fn force_close(pid: u32, expected_start: Option<u64>) -> Result<(), String> {
+    ensure_same_process(pid, expected_start)?;
+    #[cfg(windows)]
+    let status = run_kill_tool("taskkill", &["/PID", &pid.to_string(), "/T", "/F"]);
+    #[cfg(not(windows))]
+    let status = run_kill_tool("kill", &["-KILL", &pid.to_string()]);
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err("Das Spiel ließ sich nicht beenden (fehlen Rechte, weil es als Administrator läuft?).".into()),
+        Err(e) => Err(format!("Beenden fehlgeschlagen: {e}")),
     }
 }
 
@@ -353,6 +370,29 @@ mod tests {
         request_close(child.id(), start).unwrap();
         let status = child.wait().unwrap();
         assert!(!status.success());
+    }
+
+    /// Ein Spiel, das die höfliche Bitte ignoriert, läuft weiter – erst das erzwungene Beenden stoppt es.
+    #[cfg(unix)]
+    #[test]
+    fn force_close_stops_a_game_that_ignores_the_polite_request() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 0.05; done"]).spawn().unwrap();
+        let start = process_start_time(child.id());
+        // Der Shell Zeit geben, die Signalbehandlung einzurichten.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        request_close(child.id(), start).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "das Spiel ignoriert SIGTERM und läuft weiter");
+
+        if let Some(start) = start {
+            assert!(force_close(child.id(), Some(start + 1)).unwrap_err().contains("veraltet"), "fremde Prozesse werden nie beendet");
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        force_close(child.id(), start).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(9));
+        assert!(force_close(child.id(), start).unwrap_err().contains("läuft nicht mehr"));
     }
 
     #[test]

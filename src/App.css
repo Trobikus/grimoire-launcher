@@ -577,24 +577,6 @@ button {
   font-size: 96px;
 }
 
-.detail__folder {
-  margin-top: 12px;
-  width: 100%;
-  background: none;
-  border: 0;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-  text-align: center;
-  padding: 6px;
-  border-radius: 8px;
-}
-
-.detail__folder:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.04);
-}
-
 .detail__title {
   margin: 0 0 6px;
   font-size: 36px;
@@ -1983,4 +1965,299 @@ button {
   .carousel__media {
     animation: none;
   }
+}
+
+/* ------------------------------------------------- Spiel verwalten / beenden / prüfen */
+
+/* Laufendes Spiel in der Seitenleiste: führt zur Spielansicht (dort lässt es sich beenden) */
+.app__live--link {
+  background: none;
+  border: 0;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.app__live--link:hover {
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.alert--ok {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #d1fae5;
+}
+
+/* „Verwalten“ unter dem Deckbild */
+.manage {
+  margin-top: 16px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.manage__title {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.manage__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-body);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.manage__item svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.manage__item:hover:not(:disabled) {
+  background: rgba(225, 199, 127, 0.08);
+  color: var(--text);
+}
+
+.manage__item--danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.1);
+  color: #fecaca;
+}
+
+.manage__item--danger:hover:not(:disabled) svg {
+  color: var(--danger);
+}
+
+.manage__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.manage__hint {
+  margin: 6px 8px 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* „Spiel beenden“ neben der laufenden Uhr */
+.stopbox {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.stopbox .btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.stopbox__note {
+  margin: 0;
+  max-width: 340px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-body);
+}
+
+/* Fortschritt und Ergebnis von „Dateien prüfen“ */
+.verifybox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: -12px 0 28px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+}
+
+.verifybox--ok {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: linear-gradient(120deg, rgba(52, 211, 153, 0.09), var(--panel) 60%);
+}
+
+.verifybox--damaged {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: linear-gradient(120deg, rgba(248, 113, 113, 0.09), var(--panel) 60%);
+}
+
+.verifybox__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.verifybox__head svg {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.verifybox--ok .verifybox__head svg {
+  color: var(--success);
+}
+
+.verifybox--damaged .verifybox__head svg {
+  color: var(--danger);
+}
+
+.verifybox__title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.verifybox__sub {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-body);
+}
+
+.verifybox__files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.verifybox__files li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.verifybox__files code {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.verifybox__files span {
+  flex-shrink: 0;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.verifybox__files .verifybox__more {
+  background: none;
+  color: var(--muted);
+}
+
+.verifybox__note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 70ch;
+}
+
+.verifybox__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.verifybox .dlbox__link:disabled {
+  cursor: default;
+  text-decoration: none;
+}
+
+/* Rückfragen (Deinstallieren, Entfernen, Beenden erzwingen) */
+.modal__panel--confirm {
+  width: min(520px, 100%);
+}
+
+.confirm__body {
+  color: var(--text-body);
+  line-height: 1.55;
+  font-size: 15px;
+}
+
+.confirm__body p {
+  margin: 0;
+}
+
+.confirm__body strong {
+  color: var(--text);
+}
+
+.confirm__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.confirm__list li {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.confirm__list .confirm__keep {
+  border-left: 3px solid var(--success);
+}
+
+.confirm__list .confirm__lose {
+  border-left: 3px solid var(--danger);
+}
+
+.confirm__error {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 14px;
+}
+
+/* Meldungen unten rechts liegen über dem Inhalt: deckender Untergrund, damit nichts durchscheint */
+.alert--toast {
+  background: linear-gradient(rgba(248, 113, 113, 0.12), rgba(248, 113, 113, 0.12)), var(--bg-elev);
+}
+
+.alert--toast.alert--ok {
+  background: linear-gradient(rgba(52, 211, 153, 0.12), rgba(52, 211, 153, 0.12)), var(--bg-elev);
+}
+
+.installbox .btn {
+  align-self: flex-start;
 }

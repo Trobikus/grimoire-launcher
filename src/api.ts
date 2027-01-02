@@ -12,7 +12,13 @@ import type {
   ReleaseInfo,
   RunningSession,
   Settings,
+  Uninstalled,
+  VerifyProgress,
+  VerifyReport,
 } from './types';
+
+/** Fehlertext des Backends, wenn der Nutzer eine Dateiprüfung selbst abgebrochen hat (kein Fehler). */
+export const VERIFY_CANCELLED = 'verify:cancelled';
 
 const IMAGE_FILTER = [{ name: 'Bild', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }];
 
@@ -36,6 +42,22 @@ export const api = {
   updateGame: (id: string, patch: GamePatch) => invoke<Game>('update_game', { id, patch }),
   removeGame: (id: string) => invoke<void>('remove_game', { id }),
   launchGame: (id: string) => invoke<RunningSession>('launch_game', { id }),
+  /**
+   * Beendet ein laufendes Spiel. Ohne `force` wird es gebeten, sich zu schließen (es kann noch speichern);
+   * mit `force` wird es sofort beendet.
+   */
+  stopGame: (id: string, force = false) => invoke<void>('stop_game', { id, force }),
+  /** Löscht die Spieldateien; Eintrag, Spielzeit und Verlauf bleiben. */
+  uninstallGame: (id: string) => invoke<Uninstalled>('uninstall_game', { id }),
+  /** Größe der Installation in Bytes (null, wenn nicht installiert oder nicht ermittelbar). */
+  getInstallSize: (id: string) => invoke<number | null>('get_install_size', { id }),
+  /** Prüft die Spieldateien; Fortschritt per `onVerifyProgress`. Bei Abbruch: Fehler `VERIFY_CANCELLED`. */
+  verifyGame: (id: string) => invoke<VerifyReport>('verify_game', { id }),
+  cancelVerify: (id: string) => invoke<void>('cancel_verify', { id }),
+  /** Lädt das Spiel neu und ersetzt die Installation (über die Download-Warteschlange). */
+  repairGame: (id: string) => invoke<void>('repair_game', { id }),
+  onVerifyProgress: (callback: (progress: VerifyProgress) => void): Promise<UnlistenFn> =>
+    listen<VerifyProgress>('verify:progress', (event) => callback(event.payload)),
   openGameFolder: (id: string) => invoke<void>('open_game_folder', { id }),
   /** Kopiert ein Bild in die Bibliothek und liefert den dortigen Pfad. */
   importCover: (path: string) => invoke<string>('import_cover', { path }),

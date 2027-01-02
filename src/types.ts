@@ -100,6 +100,47 @@ export interface DownloadItem {
   error: string | null;
   /** Aktualisierung eines installierten Spiels (sonst Erstinstallation). */
   isUpdate: boolean;
+  /** Reparatur: Die Installation wird neu geladen und ersetzt (nach „Dateien prüfen“). */
+  isRepair: boolean;
+}
+
+// ---------------------------------------------------------------- Dateien prüfen
+
+/** Fortschritt einer laufenden Dateiprüfung. */
+export interface VerifyProgress {
+  gameId: string;
+  checkedFiles: number;
+  totalFiles: number;
+  checkedBytes: number;
+  totalBytes: number;
+}
+
+/**
+ * `ok`: alles stimmt. `damaged`: Dateien fehlen oder weichen ab. `noBaseline`: Die Installation stammt aus
+ * einer älteren Launcher-Version ohne Prüfliste; nur die Startdatei wurde geprüft (sie ist vorhanden).
+ */
+export type VerifyStatus = 'ok' | 'damaged' | 'noBaseline';
+
+/** Ergebnis von „Dateien prüfen“. */
+export interface VerifyReport {
+  gameId: string;
+  status: VerifyStatus;
+  tag: string | null;
+  totalFiles: number;
+  totalBytes: number;
+  missingCount: number;
+  changedCount: number;
+  /** Fehlende Dateien (gekürzt; die Zähler stimmen). */
+  missing: string[];
+  /** Abweichende Dateien (gekürzt; die Zähler stimmen). */
+  changed: string[];
+}
+
+/** Ergebnis einer Deinstallation. */
+export interface Uninstalled {
+  game: Game;
+  /** Ordner mit Resten, die sich nicht löschen ließen (sonst null). */
+  leftover: string | null;
 }
 
 /** Freier Speicherplatz am Installationsort. */

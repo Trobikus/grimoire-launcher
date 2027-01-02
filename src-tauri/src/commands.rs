@@ -14,6 +14,7 @@ use crate::{
     downloads::{DownloadItem, DownloadsState},
     game_session::{self, GameSessionState},
     github,
+    integrity::{self, VerifyReport, VerifyState},
     model::*,
     process,
     settings::{GameStartAction, Settings, SettingsState},
@@ -209,9 +210,18 @@ pub fn update_game(app: AppHandle, state: State<'_, SharedState>, id: String, pa
 }
 
 #[tauri::command]
-pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+pub fn remove_game(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    verify: State<'_, VerifyState>,
+    id: String,
+) -> Result<(), String> {
     if lock(state.inner()).tracker.active().is_some_and(|a| a.game_id == id) {
         return Err("Das Spiel läuft gerade und kann nicht entfernt werden. Beende es zuerst.".into());
+    }
+    if verify.0.is_verifying(&id) {
+        return Err("Die Dateien dieses Spiels werden gerade geprüft. Brich die Prüfung ab oder warte, bis sie fertig ist.".into());
     }
     // Ein wartender, pausierter oder gescheiterter Download wird mit entfernt; ein laufender muss erst abgebrochen werden.
     if !downloads.0.remove_idle(&id) {
@@ -230,6 +240,7 @@ pub fn remove_game(app: AppHandle, state: State<'_, SharedState>, downloads: Sta
             let recorded = removed.install.as_ref().and_then(|i| i.dir.as_deref());
             st.store.delete_install_dir(&id, recorded);
         }
+        integrity::delete_manifest(&st.store.data_dir(), &id);
     }
     let _ = app.emit(EVENT_TRACKING_CHANGED, tracking_payload(&lock(state.inner())));
     let _ = app.emit(EVENT_LIBRARY_CHANGED, ());
@@ -243,11 +254,15 @@ pub async fn launch_game(
     auth: State<'_, AuthState>,
     sessions: State<'_, GameSessionState>,
     downloads: State<'_, DownloadsState>,
+    verify: State<'_, VerifyState>,
     id: String,
 ) -> Result<RunningSession, String> {
     // Während die neue Version eingespielt wird, werden die Spieldateien ausgetauscht.
     if downloads.0.is_installing(&id) {
         return Err("Das Spiel wird gerade aktualisiert. Es ist gleich wieder spielbar.".into());
+    }
+    if verify.0.is_verifying(&id) {
+        return Err("Die Dateien dieses Spiels werden gerade geprüft. Warte, bis die Prüfung fertig ist, oder brich sie ab.".into());
     }
     // 1. Prüfen, ohne das Schloss lange zu halten (der nächste Schritt wartet auf das Netz).
     let (game, product_id) = {
@@ -307,15 +322,195 @@ pub async fn launch_game(
     Ok(running)
 }
 
-/// Bittet ein laufendes Spiel kontrolliert, sich zu beenden (kein hartes Beenden).
+/// Beendet ein laufendes Spiel. Ohne `force` wird das Spiel gebeten, sich selbst zu schließen (es kann noch
+/// speichern). Mit `force` wird es sofort beendet – nur auf ausdrücklichen Wunsch, wenn es nicht reagiert.
+/// Die Spielzeit der Sitzung wird in beiden Fällen wie gewohnt eingetragen, sobald der Prozess endet.
 #[tauri::command]
-pub fn stop_game(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+pub async fn stop_game(app: AppHandle, state: State<'_, SharedState>, id: String, force: Option<bool>) -> Result<(), String> {
     let (pid, start) = {
         let st = lock(state.inner());
         let active = st.tracker.active().filter(|a| a.game_id == id).ok_or("Dieses Spiel läuft nicht.")?;
         (active.pid, active.process_start)
     };
-    process::request_close(pid, start)
+    let force = force.unwrap_or(false);
+    // Das Beenden-Werkzeug des Betriebssystems kann einen Moment brauchen: nicht im Hauptthread warten.
+    off_main_thread(move || if force { process::force_close(pid, start) } else { process::request_close(pid, start) }).await??;
+    if force {
+        // Nicht auf den nächsten Messtakt warten: Die Sitzung endet sichtbar sofort.
+        let (tick_app, tick_state) = (app.clone(), state.inner().clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            run_tick(&tick_app, &tick_state);
+        });
+    }
+    Ok(())
+}
+
+const UNINSTALL_WHILE_RUNNING: &str = "Das Spiel läuft gerade und kann nicht deinstalliert werden. Beende es zuerst.";
+
+/// Ergebnis einer Deinstallation.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Uninstalled {
+    pub game: Game,
+    /// Ordner mit Resten, die sich nicht löschen ließen (sonst `null`).
+    pub leftover: Option<String>,
+}
+
+/// Deinstalliert ein über den Launcher installiertes Spiel: Die Spieldateien werden gelöscht, der Eintrag in der
+/// Bibliothek bleibt mit Spielzeit, Sitzungsverlauf und Deckbild erhalten („Nicht installiert“).
+#[tauri::command]
+pub async fn uninstall_game(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    verify: State<'_, VerifyState>,
+    id: String,
+) -> Result<Uninstalled, String> {
+    {
+        let st = lock(state.inner());
+        let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
+        if game.repo.is_none() {
+            return Err("Dieses Spiel wurde nicht über den Launcher installiert. Du kannst es nur aus der Bibliothek entfernen; seine Dateien bleiben dabei unberührt.".into());
+        }
+        if st.tracker.active().is_some_and(|a| a.game_id == id) {
+            return Err(UNINSTALL_WHILE_RUNNING.into());
+        }
+        st.store.uninstall_target(&id)?;
+    }
+    if verify.0.is_verifying(&id) {
+        return Err("Die Dateien dieses Spiels werden gerade geprüft. Brich die Prüfung ab oder warte, bis sie fertig ist.".into());
+    }
+    // Ein wartender, pausierter oder gescheiterter Download (z. B. ein Update) wird verworfen; ein laufender muss erst abgebrochen werden.
+    if !downloads.0.remove_idle(&id) {
+        return Err("Für dieses Spiel läuft gerade ein Download oder eine Installation. Brich ihn zuerst ab (Seite „Downloads“).".into());
+    }
+    let shared = state.inner().clone();
+    let (game, removal) = off_main_thread(move || uninstall_files(&shared, &id)).await??;
+    let _ = app.emit(EVENT_LIBRARY_CHANGED, ());
+    let leftover = match removal {
+        crate::install::Removal::Done => None,
+        crate::install::Removal::Leftover(path) => Some(path.to_string_lossy().to_string()),
+    };
+    Ok(Uninstalled { game, leftover })
+}
+
+/// Der eigentliche Schritt des Deinstallierens (blockierend, deshalb außerhalb des Hauptthreads).
+///
+/// Unter der Sperre laufen nur die schnellen Schritte (Ordner beiseitelegen, Bibliothek speichern): Danach kann
+/// das Spiel weder gestartet noch erneut deinstalliert werden. Das eigentliche Löschen läuft ohne Sperre, damit
+/// die Spielzeit-Messung nicht wartet.
+fn uninstall_files(shared: &SharedState, game_id: &str) -> Result<(Game, crate::install::Removal), String> {
+    let (game, aside, data_dir) = {
+        let mut st = lock(shared);
+        if st.tracker.active().is_some_and(|a| a.game_id == game_id) {
+            return Err(UNINSTALL_WHILE_RUNNING.into());
+        }
+        let target = st.store.uninstall_target(game_id)?;
+        let aside = crate::install::set_installation_aside(&target)?;
+        let game = match st.store.mark_uninstalled(game_id) {
+            Ok(game) => game,
+            Err(err) => {
+                let restored = aside.as_deref().is_none_or(|aside| crate::install::restore_installation(aside, &target));
+                return Err(if restored {
+                    format!("{err} Das Spiel bleibt installiert.")
+                } else {
+                    format!("{err} Die Spieldateien liegen in „{}“.", aside.as_deref().unwrap_or(&target).display())
+                });
+            }
+        };
+        (game, aside, st.store.data_dir())
+    };
+    integrity::delete_manifest(&data_dir, game_id);
+    let removal = aside.as_deref().map_or(crate::install::Removal::Done, crate::install::purge_removed);
+    Ok((game, removal))
+}
+
+/// Größe der Installation auf der Platte in Bytes (`null`, wenn nicht installiert oder nicht ermittelbar).
+#[tauri::command]
+pub async fn get_install_size(state: State<'_, SharedState>, id: String) -> Result<Option<u64>, String> {
+    let dir = {
+        let st = lock(state.inner());
+        match st.store.game(&id) {
+            Some(game) if game.repo.is_some() && game.install.is_some() => st.store.install_dir_for(&id, None),
+            Some(_) => return Ok(None),
+            None => return Err(format!("Unbekanntes Spiel: {id}")),
+        }
+    };
+    off_main_thread(move || integrity::dir_size(&dir)).await
+}
+
+/// „Dateien prüfen“: vergleicht die Spieldateien mit der Prüfliste der Installation. Läuft im Hintergrund,
+/// Fortschritt kommt als `verify:progress`. Es läuft höchstens eine Prüfung gleichzeitig.
+#[tauri::command]
+pub async fn verify_game(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    downloads: State<'_, DownloadsState>,
+    verify: State<'_, VerifyState>,
+    id: String,
+) -> Result<VerifyReport, String> {
+    let (dir, exe_path, data_dir) = {
+        let st = lock(state.inner());
+        let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
+        if game.repo.is_none() || game.install.is_none() {
+            return Err("Nur Spiele, die über den Launcher installiert wurden, lassen sich prüfen.".into());
+        }
+        if st.tracker.active().is_some_and(|a| a.game_id == id) {
+            return Err("Das Spiel läuft gerade. Beende es, bevor du die Dateien prüfst.".into());
+        }
+        (st.store.install_dir_for(&id, None), std::path::PathBuf::from(&game.exe_path), st.store.data_dir())
+    };
+    if downloads.0.is_installing(&id) {
+        return Err("Das Spiel wird gerade installiert. Prüfe die Dateien danach.".into());
+    }
+    let run = verify.0.begin(&id)?;
+    off_main_thread(move || {
+        let run = run; // gibt die Prüfung am Ende frei, auch bei Fehlern
+        let Some(manifest) = integrity::load_manifest(&data_dir, &id) else {
+            return Ok(integrity::report_without_baseline(&id, &exe_path));
+        };
+        let cancel = || run.cancel.load(std::sync::atomic::Ordering::SeqCst);
+        let progress = |p: integrity::VerifyProgress| {
+            let _ = app.emit(integrity::EVENT_VERIFY_PROGRESS, p);
+        };
+        integrity::verify(&id, &dir, &manifest, &cancel, &progress).map_err(|stop| match stop {
+            integrity::Interrupted::Cancelled => VERIFY_CANCELLED.to_string(),
+            integrity::Interrupted::Failed(message) => message,
+        })
+    })
+    .await?
+}
+
+/// Fehlertext einer vom Nutzer abgebrochenen Prüfung (die Oberfläche zeigt dafür keine Fehlermeldung).
+pub const VERIFY_CANCELLED: &str = "verify:cancelled";
+
+/// Bricht die laufende Prüfung dieses Spiels ab.
+#[tauri::command]
+pub fn cancel_verify(verify: State<'_, VerifyState>, id: String) {
+    verify.0.cancel(&id);
+}
+
+/// Repariert eine Installation: lädt das signierte Paket neu und ersetzt die Spieldateien (über die
+/// Download-Warteschlange, mit denselben Prüfungen wie jede Installation). Gibt es inzwischen eine neuere
+/// Version, wird diese installiert.
+#[tauri::command]
+pub fn repair_game(state: State<'_, SharedState>, downloads: State<'_, DownloadsState>, id: String) -> Result<(), String> {
+    {
+        let st = lock(state.inner());
+        let game = st.store.game(&id).ok_or_else(|| format!("Unbekanntes Spiel: {id}"))?;
+        let Some(repo) = &game.repo else {
+            return Err("Dieses Spiel ist mit keinem GitHub-Repo verknüpft.".into());
+        };
+        repo.validate()?;
+        if game.install.is_none() {
+            return Err("Dieses Spiel ist nicht installiert.".into());
+        }
+        if st.tracker.active().is_some_and(|a| a.game_id == id) {
+            return Err("Das Spiel läuft gerade. Beende es, bevor du es reparierst.".into());
+        }
+    }
+    downloads.0.enqueue_repair(&id)
 }
 
 /// Räumt das Launcher-Fenster beiseite, wenn ein Spiel startet (je nach Einstellung).
@@ -508,6 +703,104 @@ pub fn open_game_folder(state: State<'_, SharedState>, id: String) -> Result<(),
     #[cfg(not(windows))]
     let result = Command::new("xdg-open").arg(&folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     result.map(|_| ()).map_err(|err| format!("Ordner konnte nicht geöffnet werden: {err}"))
+}
+
+#[cfg(test)]
+mod uninstall_tests {
+    use super::*;
+    use crate::tracker::FinishedSession;
+    use std::fs;
+
+    /// Bibliothek mit einem über den Launcher installierten Spiel (Dateien, Prüfliste, eine gespielte Sitzung).
+    fn installed(tag: &str) -> (SharedState, String, std::path::PathBuf, std::path::PathBuf) {
+        let data = std::env::temp_dir().join(format!("grimoire-uninstall-{tag}-{}-{}", std::process::id(), timeutil::now_ms()));
+        let mut store = Store::open(&data).unwrap();
+        let game = store
+            .add_game(
+                GameInput {
+                    title: "Nebelburg".into(),
+                    exe_path: String::new(),
+                    args: String::new(),
+                    working_dir: None,
+                    description: String::new(),
+                    cover_path: None,
+                    repo: Some(RepoLink { owner: "Trobikus".into(), name: "nebelburg".into(), asset_pattern: None }),
+                },
+                timeutil::now_ms(),
+            )
+            .unwrap();
+        let dir = store.install_dir(&game.id);
+        fs::create_dir_all(dir.join("data")).unwrap();
+        fs::write(dir.join("Nebelburg.exe"), b"programm").unwrap();
+        fs::write(dir.join("data").join("level.bin"), b"daten").unwrap();
+        {
+            let entry = store.game_mut(&game.id).unwrap();
+            entry.exe_path = dir.join("Nebelburg.exe").to_string_lossy().to_string();
+            entry.working_dir = dir.to_string_lossy().to_string();
+            entry.install = Some(InstallInfo { tag: "v1.0.0".into(), asset_name: "nebelburg.zip".into(), installed_at: String::new(), dir: Some(dir.to_string_lossy().to_string()) });
+        }
+        store
+            .record_session(&FinishedSession { game_id: game.id.clone(), start: "2026-12-30T18:00:00.000Z".into(), end: "2026-12-30T19:30:00.000Z".into(), seconds: 5400 })
+            .unwrap();
+        let manifest = integrity::FileManifest::new("v1.0.0", "x", integrity::build_entries(&dir, &|| false).unwrap());
+        integrity::save_manifest(&data, &game.id, &manifest).unwrap();
+        let state: SharedState = Arc::new(Mutex::new(AppState { store, tracker: Tracker::new(), children: HashMap::new() }));
+        (state, game.id, dir, data)
+    }
+
+    #[test]
+    fn uninstall_deletes_the_files_but_keeps_playtime_and_history() {
+        let (state, id, dir, data) = installed("ok");
+        let (game, removal) = uninstall_files(&state, &id).unwrap();
+        assert_eq!(removal, crate::install::Removal::Done);
+        assert!(!dir.exists(), "die Spieldateien sind gelöscht");
+        assert!(!dir.parent().unwrap().join(crate::install::STAGING_DIR).exists(), "keine Reste");
+        assert!(integrity::load_manifest(&data, &id).is_none(), "die Prüfliste gehört zur gelöschten Installation");
+        assert!(game.install.is_none() && game.exe_path.is_empty());
+        assert_eq!((game.stats.total_seconds, game.stats.sessions, game.history.len()), (5400, 1, 1));
+
+        // Auf der Platte steht dasselbe; ein zweiter Versuch meldet „nicht installiert“.
+        let reopened = Store::open(&data).unwrap();
+        let saved = reopened.game(&id).unwrap();
+        assert!(saved.install.is_none());
+        assert_eq!(saved.stats.total_seconds, 5400);
+        assert!(saved.repo.is_some(), "das Spiel lässt sich später wieder installieren");
+        assert!(uninstall_files(&state, &id).unwrap_err().contains("nicht installiert"));
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_running_game_is_not_uninstalled() {
+        let (state, id, dir, data) = installed("running");
+        lock(&state).tracker.begin(id.clone(), std::process::id(), timeutil::now_ms()).map_err(|_| ()).unwrap();
+        assert!(uninstall_files(&state, &id).unwrap_err().contains("läuft gerade"));
+        assert!(dir.join("Nebelburg.exe").is_file());
+        assert!(lock(&state).store.game(&id).unwrap().install.is_some());
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn uninstall_works_when_the_folder_is_already_gone() {
+        let (state, id, dir, data) = installed("gone");
+        fs::remove_dir_all(&dir).unwrap();
+        let (game, removal) = uninstall_files(&state, &id).unwrap();
+        assert_eq!(removal, crate::install::Removal::Done);
+        assert!(game.install.is_none());
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn locked_files_keep_the_game_installed() {
+        let (state, id, dir, data) = installed("locked");
+        crate::install::FAULT.with(|f| *f.borrow_mut() = Some("aside"));
+        let err = uninstall_files(&state, &id).unwrap_err();
+        crate::install::FAULT.with(|f| *f.borrow_mut() = None);
+        assert!(err.contains("bleibt unverändert"), "{err}");
+        assert!(dir.join("Nebelburg.exe").is_file());
+        assert!(lock(&state).store.game(&id).unwrap().install.is_some(), "die Bibliothek zeigt das Spiel weiter als installiert");
+        assert!(integrity::load_manifest(&data, &id).is_some());
+        let _ = fs::remove_dir_all(&data);
+    }
 }
 
 #[cfg(all(test, windows))]

@@ -10,6 +10,7 @@ mod fsutil;
 mod game_session;
 mod github;
 mod install;
+mod integrity;
 mod model;
 mod netguard;
 mod process;
@@ -110,6 +111,8 @@ pub fn run() {
                 });
             }
             app.manage(downloads::DownloadsState(downloads));
+            // „Dateien prüfen“: höchstens eine Prüfung gleichzeitig.
+            app.manage(integrity::VerifyState(Arc::new(integrity::VerifyManager::default())));
 
             // Nach einem Launcher-Neustart: Läuft das zuletzt gestartete Spiel noch,
             // wird die Messung fortgesetzt; sonst wird die Sitzung abgeschlossen.
@@ -162,6 +165,11 @@ pub fn run() {
             commands::remove_game,
             commands::launch_game,
             commands::stop_game,
+            commands::uninstall_game,
+            commands::get_install_size,
+            commands::verify_game,
+            commands::cancel_verify,
+            commands::repair_game,
             commands::import_cover,
             commands::import_cover_from_url,
             commands::get_catalog,

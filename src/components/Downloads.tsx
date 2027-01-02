@@ -12,6 +12,13 @@ export interface CompletedDownload {
   gameId: string;
   tag: string;
   isUpdate: boolean;
+  /** Reparatur einer bestehenden Installation. */
+  isRepair: boolean;
+}
+
+/** Art des Eintrags: Reparatur, Update oder Erstinstallation. */
+function kindLabel(item: { isUpdate: boolean; isRepair: boolean }): string {
+  return item.isRepair ? 'Reparatur' : item.isUpdate ? 'Update' : 'Installation';
 }
 
 interface DownloadsProps {
@@ -238,7 +245,7 @@ export function Downloads({
                   {titleOf(active.gameId)}
                 </button>
                 <div className="dl-meta">
-                  {active.isUpdate ? 'Update' : 'Installation'}
+                  {kindLabel(active)}
                   {active.tag ? ` · ${active.tag}` : ''}
                 </div>
               </div>
@@ -309,7 +316,7 @@ export function Downloads({
                       <span className={`dl-chip dl-chip--${item.state}`}>{stateLabel(item)}</span>
                     </div>
                     <div className="dl-meta">
-                      {item.isUpdate ? 'Update' : 'Installation'}
+                      {kindLabel(item)}
                       {item.tag ? ` · ${item.tag}` : ''}
                       {item.total || item.downloaded > 0 ? ` · ${sizeText(item)}` : ''}
                       {percent !== null && item.downloaded > 0 ? ` (${percent} %)` : ''}
@@ -395,7 +402,7 @@ export function Downloads({
                       <button type="button" className="dl-title dl-title--small" onClick={() => onOpenGame(done.gameId)}>
                         {game.title}
                       </button>
-                      <span className="dl-chip dl-chip--done">{done.isUpdate ? 'Aktualisiert' : 'Installiert'}</span>
+                      <span className="dl-chip dl-chip--done">{done.isRepair ? 'Repariert' : done.isUpdate ? 'Aktualisiert' : 'Installiert'}</span>
                     </div>
                     <div className="dl-meta">Version {done.tag}</div>
                   </div>
